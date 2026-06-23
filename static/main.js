@@ -214,6 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Update logs only if scrolled to bottom
                     updateLog(srtlaLog, data.srtla_log);
                     updateLog(ffmpegLog, data.ffmpeg_log);
+                    updateVisualStats(data.ffmpeg_log);
                 }).catch(() => {
                     // Backend might be restarting or down
                 });
@@ -226,5 +227,19 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isScrolledToBottom) {
             element.scrollTop = element.scrollHeight;
         }
+    }
+
+    function updateVisualStats(logText) {
+        if (!logText) return;
+        
+        const fpsMatch = logText.match(/fps=\s*([\d.]+)/);
+        const bitrateMatch = logText.match(/bitrate=\s*([\d.]+kbits\/s)/);
+        const speedMatch = logText.match(/speed=\s*([\d.]+x)/);
+        const timeMatch = logText.match(/time=\s*([\d:.]+)/);
+        
+        if (fpsMatch) document.getElementById('statFps').textContent = fpsMatch[1];
+        if (bitrateMatch) document.getElementById('statBitrate').textContent = bitrateMatch[1];
+        if (speedMatch) document.getElementById('statSpeed').textContent = speedMatch[1];
+        if (timeMatch) document.getElementById('statTime').textContent = timeMatch[1];
     }
 });

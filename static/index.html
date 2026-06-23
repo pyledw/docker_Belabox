@@ -56,6 +56,7 @@
                     <div id="multiTargets" class="mode-targets hidden">
                         <div class="form-group">
                             <label>Select Multi-Stream Destinations</label>
+                            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Select one or more streams below. To add new destinations, use the <strong>Manage Destinations</strong> panel on the right.</p>
                             <div id="multiCheckboxes" class="checkbox-group"></div>
                         </div>
                     </div>
@@ -96,12 +97,34 @@
 
             <!-- Right Column: Status Logs -->
             <section class="status-panel">
+                <div class="card premium-card" id="visualStatsCard">
+                    <h2>Live Stream Metrics</h2>
+                    <div class="metrics-grid">
+                        <div class="metric-box">
+                            <span class="metric-label">FPS</span>
+                            <span class="metric-value" id="statFps">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Bitrate</span>
+                            <span class="metric-value" id="statBitrate">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Speed</span>
+                            <span class="metric-value" id="statSpeed">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Time</span>
+                            <span class="metric-value" id="statTime">--</span>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="card log-card">
-                    <h2>SRTLA Listener Status</h2>
+                    <h2>SRTLA Connection Logs</h2>
                     <div class="log-container" id="srtlaLog">Waiting for data...</div>
                 </div>
                 
-                <div class="card log-card">
+                <div class="card log-card hidden" id="rawFfmpegCard">
                     <h2>FFMPEG Push Status</h2>
                     <div class="log-container" id="ffmpegLog">Waiting for data...</div>
                 </div>
