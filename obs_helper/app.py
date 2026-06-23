@@ -132,6 +132,7 @@ def get_status():
             
     is_streaming = False
     current_scene = ""
+    scenes = []
     if obs_running:
         ws_port = request.args.get('ws_port')
         ws_pass = request.args.get('ws_pass')
@@ -141,12 +142,18 @@ def get_status():
                 resp = cl.get_stream_status()
                 is_streaming = resp.output_active
                 
-                resp_scene = cl.get_current_program_scene()
-                current_scene = resp_scene.current_program_scene_name
+                resp_scenes = cl.get_scene_list()
+                current_scene = resp_scenes.current_program_scene_name
+                scenes = [s.get('sceneName') or s.get('scene_name') for s in resp_scenes.scenes]
             except:
                 pass
 
-    return jsonify({"obs_running": obs_running, "is_streaming": is_streaming, "current_scene": current_scene})
+    return jsonify({
+        "obs_running": obs_running, 
+        "is_streaming": is_streaming, 
+        "current_scene": current_scene,
+        "scenes": scenes
+    })
 
 @app.route('/api/terminate', methods=['POST'])
 def terminate_obs():
@@ -195,6 +202,22 @@ def stream_control():
             return jsonify({"error": "Invalid action"}), 400
     except Exception as e:
         return jsonify({"error": "WebSocket Error: " + str(e)}), 500
+
+@app.route('/api/scenes', methods=['POST'])
+def change_scene():
+    ws_port = request.json.get('ws_port')
+    ws_pass = request.json.get('ws_pass')
+    scene_name = request.json.get('scene_name')
+    
+    if not ws_port or not ws_pass or not scene_name:
+        return jsonify({"error": "Missing parameters"}), 400
+        
+    try:
+        cl = obs.ReqClient(host='localhost', port=int(ws_port), password=ws_pass, timeout=2)
+        cl.set_current_program_scene(scene_name)
+        return jsonify({"status": "success"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 @app.route('/api/preview', methods=['GET'])
 def get_preview():

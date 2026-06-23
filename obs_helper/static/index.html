@@ -40,11 +40,8 @@
                 <div class="card premium-card">
                     <h2>OBS Process Control</h2>
                     
-                    <div id="obsStatusBadge" class="global-status" style="margin-bottom: 0.5rem; justify-content: center; background: rgba(255,88,88,0.1); border-color: var(--accent);">
+                    <div id="obsStatusBadge" class="global-status" style="margin-bottom: 1.5rem; justify-content: center; background: rgba(255,88,88,0.1); border-color: var(--accent);">
                         <span style="color: var(--accent);">OBS is Closed</span>
-                    </div>
-                    <div id="obsSceneText" style="text-align: center; color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem; min-height: 1.5rem;">
-                        <!-- Scene Name will appear here -->
                     </div>
 
                     <div class="form-group">
@@ -57,6 +54,14 @@
                     </div>
 
                     <div id="runningControls" class="hidden" style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border);">
+                        
+                        <div class="form-group" style="margin-bottom: 1.5rem; background: rgba(0,0,0,0.2); padding: 1rem; border-radius: 8px; border: 1px solid var(--border);">
+                            <label for="sceneSelect" style="color: var(--primary);">Active Broadcast Scene</label>
+                            <select id="sceneSelect" style="margin-top: 0.5rem;">
+                                <option value="">Loading scenes...</option>
+                            </select>
+                        </div>
+
                         <div class="form-group">
                             <label>WebSocket Settings (for Remote Streaming)</label>
                             <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">

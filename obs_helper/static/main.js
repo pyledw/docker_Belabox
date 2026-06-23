@@ -25,7 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const startStreamBtn = document.getElementById('startStreamBtn');
     const stopStreamBtn = document.getElementById('stopStreamBtn');
     const closeObsBtn = document.getElementById('closeObsBtn');
-    const obsSceneText = document.getElementById('obsSceneText');
+    const sceneSelect = document.getElementById('sceneSelect');
 
     // Preview Elements
     const previewCard = document.getElementById('previewCard');
@@ -34,6 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let previewInterval = null;
 
     let currentProfile = '';
+    let cachedScenes = [];
 
     // Initialize LocalStorage Credentials
     const savedPort = localStorage.getItem('obsWsPort');
@@ -49,6 +50,35 @@ document.addEventListener('DOMContentLoaded', () => {
     // Event Listeners
     wsPort.addEventListener('change', () => localStorage.setItem('obsWsPort', wsPort.value));
     wsPass.addEventListener('change', () => localStorage.setItem('obsWsPass', wsPass.value));
+
+    sceneSelect.addEventListener('change', () => {
+        const targetScene = sceneSelect.value;
+        if (!targetScene) return;
+        
+        sceneSelect.disabled = true;
+        fetch('/api/scenes', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                ws_port: wsPort.value,
+                ws_pass: wsPass.value,
+                scene_name: targetScene
+            })
+        })
+        .then(res => res.json())
+        .then(data => {
+            sceneSelect.disabled = false;
+            if (data.status === 'success') {
+                showStatus('Switched to ' + targetScene, 'var(--success)');
+                pollPreview(); // Immediately fetch the new preview frame
+            } else {
+                showStatus('Error switching scene', 'var(--accent)');
+            }
+        })
+        .catch(() => {
+            sceneSelect.disabled = false;
+        });
+    });
 
     setBasePathBtn.addEventListener('click', () => {
         fetchProfiles(basePathInput.value);
@@ -213,10 +243,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     stopStreamBtn.disabled = true;
                 }
 
-                if (data.current_scene) {
-                    obsSceneText.textContent = 'Active Scene: ' + data.current_scene;
+                if (data.scenes && data.scenes.length > 0) {
+                    // Rebuild dropdown only if scenes changed
+                    if (JSON.stringify(data.scenes) !== JSON.stringify(cachedScenes)) {
+                        sceneSelect.innerHTML = '';
+                        data.scenes.forEach(scene => {
+                            const opt = document.createElement('option');
+                            opt.value = scene;
+                            opt.textContent = scene;
+                            sceneSelect.appendChild(opt);
+                        });
+                        cachedScenes = data.scenes;
+                    }
+                    // Update dropdown value to the current active scene
+                    if (data.current_scene && sceneSelect.value !== data.current_scene && !sceneSelect.disabled) {
+                        sceneSelect.value = data.current_scene;
+                    }
                 } else {
-                    obsSceneText.textContent = 'Waiting for connection...';
+                    sceneSelect.innerHTML = '<option value="">Cannot load scenes</option>';
                 }
 
                 previewCard.style.display = 'block';
@@ -226,7 +270,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 obsStatusBadge.style.borderColor = 'var(--accent)';
                 obsStatusText.style.color = 'var(--accent)';
                 obsStatusText.textContent = 'OBS is Closed';
-                obsSceneText.textContent = '';
+                
+                cachedScenes = [];
+                sceneSelect.innerHTML = '<option value="">Loading scenes...</option>';
                 
                 launchControls.classList.remove('hidden');
                 runningControls.classList.add('hidden');
