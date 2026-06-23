@@ -131,6 +131,7 @@ def get_status():
             break
             
     is_streaming = False
+    current_scene = ""
     if obs_running:
         ws_port = request.args.get('ws_port')
         ws_pass = request.args.get('ws_pass')
@@ -139,10 +140,13 @@ def get_status():
                 cl = obs.ReqClient(host='localhost', port=int(ws_port), password=ws_pass, timeout=1)
                 resp = cl.get_stream_status()
                 is_streaming = resp.output_active
+                
+                resp_scene = cl.get_current_program_scene()
+                current_scene = resp_scene.current_program_scene_name
             except:
                 pass
 
-    return jsonify({"obs_running": obs_running, "is_streaming": is_streaming})
+    return jsonify({"obs_running": obs_running, "is_streaming": is_streaming, "current_scene": current_scene})
 
 @app.route('/api/terminate', methods=['POST'])
 def terminate_obs():
@@ -191,6 +195,30 @@ def stream_control():
             return jsonify({"error": "Invalid action"}), 400
     except Exception as e:
         return jsonify({"error": "WebSocket Error: " + str(e)}), 500
+
+@app.route('/api/preview', methods=['GET'])
+def get_preview():
+    ws_port = request.args.get('ws_port')
+    ws_pass = request.args.get('ws_pass')
+    if not ws_port or not ws_pass:
+        return jsonify({"error": "Missing credentials"}), 400
+        
+    try:
+        cl = obs.ReqClient(host='localhost', port=int(ws_port), password=ws_pass, timeout=2)
+        resp_scene = cl.get_current_program_scene()
+        scene_name = resp_scene.current_program_scene_name
+        
+        # Request a highly compressed JPEG screenshot
+        resp_img = cl.get_source_screenshot(
+            scene_name,
+            'jpeg',
+            640,
+            360,
+            50
+        )
+        return jsonify({"image_data": resp_img.image_data})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':
     # Running on 8081 to avoid conflict with Belabox

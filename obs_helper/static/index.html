@@ -40,8 +40,11 @@
                 <div class="card premium-card">
                     <h2>OBS Process Control</h2>
                     
-                    <div id="obsStatusBadge" class="global-status" style="margin-bottom: 1.5rem; justify-content: center; background: rgba(255,88,88,0.1); border-color: var(--accent);">
+                    <div id="obsStatusBadge" class="global-status" style="margin-bottom: 0.5rem; justify-content: center; background: rgba(255,88,88,0.1); border-color: var(--accent);">
                         <span style="color: var(--accent);">OBS is Closed</span>
+                    </div>
+                    <div id="obsSceneText" style="text-align: center; color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem; min-height: 1.5rem;">
+                        <!-- Scene Name will appear here -->
                     </div>
 
                     <div class="form-group">
@@ -91,6 +94,18 @@
                     </div>
                     <div id="noProfileMsg">
                         <p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">Please select a profile to edit its settings.</p>
+                    </div>
+                </div>
+
+                <!-- Preview Monitor Card -->
+                <div class="card premium-card" id="previewCard" style="display: none; margin-top: 2rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                        <h2 style="margin-bottom: 0;">Live Preview Monitor</h2>
+                        <span class="pulse-ring" style="width: 8px; height: 8px; background-color: var(--success);"></span>
+                    </div>
+                    <div style="background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; position: relative;">
+                        <img id="previewImage" style="width: 100%; height: 100%; object-fit: contain; display: none;">
+                        <span id="previewLoading" style="color: var(--text-muted); font-size: 0.9rem;">Connecting to OBS...</span>
                     </div>
                 </div>
             </section>

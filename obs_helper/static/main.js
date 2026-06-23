@@ -25,8 +25,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const startStreamBtn = document.getElementById('startStreamBtn');
     const stopStreamBtn = document.getElementById('stopStreamBtn');
     const closeObsBtn = document.getElementById('closeObsBtn');
+    const obsSceneText = document.getElementById('obsSceneText');
+
+    // Preview Elements
+    const previewCard = document.getElementById('previewCard');
+    const previewImage = document.getElementById('previewImage');
+    const previewLoading = document.getElementById('previewLoading');
+    let previewInterval = null;
 
     let currentProfile = '';
+
+    // Initialize LocalStorage Credentials
+    const savedPort = localStorage.getItem('obsWsPort');
+    const savedPass = localStorage.getItem('obsWsPass');
+    if (savedPort) wsPort.value = savedPort;
+    if (savedPass) wsPass.value = savedPass;
 
     // Initialize
     fetchProfiles();
@@ -34,6 +47,9 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(pollStatus, 3000);
 
     // Event Listeners
+    wsPort.addEventListener('change', () => localStorage.setItem('obsWsPort', wsPort.value));
+    wsPass.addEventListener('change', () => localStorage.setItem('obsWsPass', wsPass.value));
+
     setBasePathBtn.addEventListener('click', () => {
         fetchProfiles(basePathInput.value);
     });
@@ -196,17 +212,63 @@ document.addEventListener('DOMContentLoaded', () => {
                     startStreamBtn.disabled = false;
                     stopStreamBtn.disabled = true;
                 }
+
+                if (data.current_scene) {
+                    obsSceneText.textContent = 'Active Scene: ' + data.current_scene;
+                } else {
+                    obsSceneText.textContent = 'Waiting for connection...';
+                }
+
+                previewCard.style.display = 'block';
+                startPreviewMonitor();
             } else {
                 obsStatusBadge.style.background = 'rgba(255, 88, 88, 0.1)';
                 obsStatusBadge.style.borderColor = 'var(--accent)';
                 obsStatusText.style.color = 'var(--accent)';
                 obsStatusText.textContent = 'OBS is Closed';
+                obsSceneText.textContent = '';
                 
                 launchControls.classList.remove('hidden');
                 runningControls.classList.add('hidden');
+                
+                previewCard.style.display = 'none';
+                stopPreviewMonitor();
             }
         }).catch(() => {});
     }
+
+    function pollPreview() {
+        if (!wsPort.value || !wsPass.value) return;
+        
+        let url = `/api/preview?ws_port=${encodeURIComponent(wsPort.value)}&ws_pass=${encodeURIComponent(wsPass.value)}`;
+        fetch(url)
+        .then(res => res.json())
+        .then(data => {
+            if (data.image_data) {
+                previewImage.src = data.image_data;
+                previewImage.style.display = 'block';
+                previewLoading.style.display = 'none';
+            }
+        })
+        .catch(() => {});
+    }
+
+    function startPreviewMonitor() {
+        if (!previewInterval) {
+            pollPreview(); // fetch immediately
+            previewInterval = setInterval(pollPreview, 3000); // refresh every 3 seconds
+        }
+    }
+    
+    function stopPreviewMonitor() {
+        if (previewInterval) {
+            clearInterval(previewInterval);
+            previewInterval = null;
+        }
+        previewImage.style.display = 'none';
+        previewLoading.style.display = 'block';
+    }
+
     function fetchProfiles(customPath = null) {
         let url = '/api/profiles';
         if (customPath) {
