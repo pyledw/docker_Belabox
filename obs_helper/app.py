@@ -105,6 +105,8 @@ def launch_obs():
         return jsonify({"error": f"OBS not found at {obs_path}"}), 404
         
     cmd = [obs_path]
+    cmd.extend(["--disable-shutdown-check"]) # Prevents the Safe Mode prompt if previously force-killed
+    
     if profile:
         cmd.extend(["--profile", profile])
     if start_stream:
@@ -131,15 +133,31 @@ def get_status():
 
 @app.route('/api/terminate', methods=['POST'])
 def terminate_obs():
-    killed = False
+    import time
+    is_running = False
+    
+    for p in psutil.process_iter(['name']):
+        if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
+            is_running = True
+            break
+            
+    if not is_running:
+        return jsonify({"status": "not_running"})
+        
+    if os.name == 'nt':
+        # Graceful close request (sends WM_CLOSE) so OBS can save state
+        subprocess.run(["taskkill", "/IM", "obs64.exe"], capture_output=True)
+        time.sleep(1.5) # Wait for it to safely terminate
+        
+    # Force kill if it's still hanging
     for p in psutil.process_iter(['name']):
         if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
             try:
                 p.kill()
-                killed = True
             except:
                 pass
-    return jsonify({"status": "success" if killed else "not_running"})
+                
+    return jsonify({"status": "success"})
 
 @app.route('/api/stream_control', methods=['POST'])
 def stream_control():
