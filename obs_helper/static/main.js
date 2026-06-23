@@ -171,17 +171,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Functions
     function pollStatus() {
-        fetch('/api/status')
+        let url = '/api/status';
+        if (wsPort.value && wsPass.value) {
+            url += `?ws_port=${encodeURIComponent(wsPort.value)}&ws_pass=${encodeURIComponent(wsPass.value)}`;
+        }
+        
+        fetch(url)
         .then(res => res.json())
         .then(data => {
             if (data.obs_running) {
                 obsStatusBadge.style.background = 'rgba(46, 160, 67, 0.1)';
                 obsStatusBadge.style.borderColor = 'var(--success)';
                 obsStatusText.style.color = 'var(--success)';
-                obsStatusText.textContent = 'OBS is Running';
                 
                 launchControls.classList.add('hidden');
                 runningControls.classList.remove('hidden');
+                
+                if (data.is_streaming) {
+                    obsStatusText.textContent = 'OBS is Running (STREAMING)';
+                    startStreamBtn.disabled = true;
+                    stopStreamBtn.disabled = false;
+                } else {
+                    obsStatusText.textContent = 'OBS is Running (IDLE)';
+                    startStreamBtn.disabled = false;
+                    stopStreamBtn.disabled = true;
+                }
             } else {
                 obsStatusBadge.style.background = 'rgba(255, 88, 88, 0.1)';
                 obsStatusBadge.style.borderColor = 'var(--accent)';

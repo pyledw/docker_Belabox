@@ -129,7 +129,20 @@ def get_status():
         if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
             obs_running = True
             break
-    return jsonify({"obs_running": obs_running})
+            
+    is_streaming = False
+    if obs_running:
+        ws_port = request.args.get('ws_port')
+        ws_pass = request.args.get('ws_pass')
+        if ws_port and ws_pass:
+            try:
+                cl = obs.ReqClient(host='localhost', port=int(ws_port), password=ws_pass, timeout=1)
+                resp = cl.get_stream_status()
+                is_streaming = resp.output_active
+            except:
+                pass
+
+    return jsonify({"obs_running": obs_running, "is_streaming": is_streaming})
 
 @app.route('/api/terminate', methods=['POST'])
 def terminate_obs():
