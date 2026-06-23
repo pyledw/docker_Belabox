@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OBS Config Helper</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <header>
+            <div class="logo">
+                <span class="pulse-ring"></span>
+                <h1>OBS Config Helper</h1>
+            </div>
+            <div class="global-status" id="globalStatus">
+                <span>Ready</span>
+            </div>
+        </header>
+
+        <main class="grid-layout">
+            <section class="control-panel">
+                <div class="card premium-card">
+                    <h2>Profile Selection</h2>
+                    <div class="form-group">
+                        <label for="basePathInput">OBS Profiles Directory</label>
+                        <input type="text" id="basePathInput" placeholder="Loading...">
+                        <button id="setBasePathBtn" class="btn btn-secondary" style="margin-top: 0.5rem; width: 100%;">Refresh Path</button>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="profileSelect">Select Profile</label>
+                        <select id="profileSelect">
+                            <option value="">Loading profiles...</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
+
+            <section class="editor-panel">
+                <div class="card">
+                    <h2>Edit Service Settings</h2>
+                    <div id="editorContent" class="hidden">
+                        <div class="form-group">
+                            <label for="serverInput">RTMP Server URL</label>
+                            <input type="text" id="serverInput" placeholder="e.g. rtmp://a.rtmp.youtube.com/live2">
+                        </div>
+                        <div class="form-group">
+                            <label for="keyInput">Stream Key</label>
+                            <input type="password" id="keyInput" placeholder="xxxx-xxxx-xxxx-xxxx">
+                        </div>
+                        <div class="action-buttons">
+                            <button id="saveBtn" class="btn btn-primary">Save Changes</button>
+                        </div>
+                    </div>
+                    <div id="noProfileMsg">
+                        <p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">Please select a profile to edit its settings.</p>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+    
+    <script src="main.js"></script>
+</body>
+</html>
