@@ -1,5 +1,6 @@
 import os
 import json
+import subprocess
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -83,6 +84,32 @@ def update_service(profile_name):
         with open(service_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=4)
         return jsonify({"status": "success"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/launch', methods=['POST'])
+def launch_obs():
+    req_data = request.json
+    profile = req_data.get('profile', '')
+    start_stream = req_data.get('start_stream', False)
+    obs_path = req_data.get('obs_path', r'C:\Program Files\obs-studio\bin\64bit\obs64.exe')
+    
+    if not os.path.exists(obs_path):
+        return jsonify({"error": f"OBS not found at {obs_path}"}), 404
+        
+    cmd = [obs_path]
+    if profile:
+        cmd.extend(["--profile", profile])
+    if start_stream:
+        cmd.append("--startstreaming")
+        
+    try:
+        obs_dir = os.path.dirname(obs_path)
+        creationflags = 0
+        if os.name == 'nt':
+            creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen(cmd, cwd=obs_dir, creationflags=creationflags)
+        return jsonify({"status": "success", "message": "OBS launched successfully!"})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

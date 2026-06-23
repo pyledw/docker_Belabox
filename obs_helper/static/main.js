@@ -12,6 +12,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusText = document.querySelector('#globalStatus span');
     const globalStatus = document.getElementById('globalStatus');
 
+    const obsPathInput = document.getElementById('obsPathInput');
+    const launchObsBtn = document.getElementById('launchObsBtn');
+    const launchStreamBtn = document.getElementById('launchStreamBtn');
+
     let currentProfile = '';
 
     // Initialize
@@ -58,6 +62,35 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     });
+
+    function launchOBS(startStream) {
+        if (!currentProfile) {
+            showStatus('Please select a profile first.', 'var(--accent)');
+            return;
+        }
+        
+        fetch('/api/launch', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                profile: currentProfile,
+                start_stream: startStream,
+                obs_path: obsPathInput.value
+            })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.status === 'success') {
+                showStatus(data.message, 'var(--success)');
+            } else {
+                showStatus('Error: ' + data.error, 'var(--accent)');
+            }
+        })
+        .catch(err => showStatus('Error connecting to server', 'var(--accent)'));
+    }
+
+    launchObsBtn.addEventListener('click', () => launchOBS(false));
+    launchStreamBtn.addEventListener('click', () => launchOBS(true));
 
     // Functions
     function fetchProfiles(customPath = null) {
