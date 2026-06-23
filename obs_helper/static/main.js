@@ -13,13 +13,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const globalStatus = document.getElementById('globalStatus');
 
     const obsPathInput = document.getElementById('obsPathInput');
+    
+    // Process Control Elements
+    const obsStatusBadge = document.getElementById('obsStatusBadge');
+    const obsStatusText = obsStatusBadge.querySelector('span');
+    const launchControls = document.getElementById('launchControls');
+    const runningControls = document.getElementById('runningControls');
     const launchObsBtn = document.getElementById('launchObsBtn');
-    const launchStreamBtn = document.getElementById('launchStreamBtn');
+    const wsPort = document.getElementById('wsPort');
+    const wsPass = document.getElementById('wsPass');
+    const startStreamBtn = document.getElementById('startStreamBtn');
+    const stopStreamBtn = document.getElementById('stopStreamBtn');
+    const closeObsBtn = document.getElementById('closeObsBtn');
 
     let currentProfile = '';
 
     // Initialize
     fetchProfiles();
+    pollStatus();
+    setInterval(pollStatus, 3000);
 
     // Event Listeners
     setBasePathBtn.addEventListener('click', () => {
@@ -63,36 +75,124 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
-    function launchOBS(startStream) {
+    function launchOBS() {
         if (!currentProfile) {
             showStatus('Please select a profile first.', 'var(--accent)');
             return;
         }
         
+        launchObsBtn.disabled = true;
+        launchObsBtn.textContent = 'Launching...';
+
         fetch('/api/launch', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 profile: currentProfile,
-                start_stream: startStream,
+                start_stream: false,
                 obs_path: obsPathInput.value
             })
         })
         .then(res => res.json())
         .then(data => {
+            launchObsBtn.disabled = false;
+            launchObsBtn.textContent = 'Launch OBS';
             if (data.status === 'success') {
                 showStatus(data.message, 'var(--success)');
+                pollStatus(); // Immediate poll
             } else {
                 showStatus('Error: ' + data.error, 'var(--accent)');
             }
         })
-        .catch(err => showStatus('Error connecting to server', 'var(--accent)'));
+        .catch(err => {
+            launchObsBtn.disabled = false;
+            launchObsBtn.textContent = 'Launch OBS';
+            showStatus('Error connecting to server', 'var(--accent)');
+        });
     }
 
-    launchObsBtn.addEventListener('click', () => launchOBS(false));
-    launchStreamBtn.addEventListener('click', () => launchOBS(true));
+    function controlStream(action) {
+        if (!wsPass.value) {
+            showStatus('Please enter your WebSocket Password.', 'var(--accent)');
+            return;
+        }
+
+        const btn = action === 'start' ? startStreamBtn : stopStreamBtn;
+        const originalText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Wait...';
+
+        fetch('/api/stream_control', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                action: action,
+                ws_port: wsPort.value,
+                ws_pass: wsPass.value
+            })
+        })
+        .then(res => res.json())
+        .then(data => {
+            btn.disabled = false;
+            btn.textContent = originalText;
+            if (data.status === 'success') {
+                showStatus(data.message, 'var(--success)');
+            } else {
+                showStatus(data.error, 'var(--accent)');
+            }
+        })
+        .catch(err => {
+            btn.disabled = false;
+            btn.textContent = originalText;
+            showStatus('Error connecting to server', 'var(--accent)');
+        });
+    }
+
+    function terminateOBS() {
+        if(!confirm("Are you sure you want to force close OBS? This will immediately kill any active streams.")) return;
+        
+        closeObsBtn.disabled = true;
+        closeObsBtn.textContent = 'Closing...';
+
+        fetch('/api/terminate', { method: 'POST' })
+        .then(res => res.json())
+        .then(data => {
+            closeObsBtn.disabled = false;
+            closeObsBtn.textContent = 'Force Close OBS';
+            showStatus('OBS Closed', 'var(--success)');
+            pollStatus();
+        });
+    }
+
+    launchObsBtn.addEventListener('click', () => launchOBS());
+    startStreamBtn.addEventListener('click', () => controlStream('start'));
+    stopStreamBtn.addEventListener('click', () => controlStream('stop'));
+    closeObsBtn.addEventListener('click', () => terminateOBS());
 
     // Functions
+    function pollStatus() {
+        fetch('/api/status')
+        .then(res => res.json())
+        .then(data => {
+            if (data.obs_running) {
+                obsStatusBadge.style.background = 'rgba(46, 160, 67, 0.1)';
+                obsStatusBadge.style.borderColor = 'var(--success)';
+                obsStatusText.style.color = 'var(--success)';
+                obsStatusText.textContent = 'OBS is Running';
+                
+                launchControls.classList.add('hidden');
+                runningControls.classList.remove('hidden');
+            } else {
+                obsStatusBadge.style.background = 'rgba(255, 88, 88, 0.1)';
+                obsStatusBadge.style.borderColor = 'var(--accent)';
+                obsStatusText.style.color = 'var(--accent)';
+                obsStatusText.textContent = 'OBS is Closed';
+                
+                launchControls.classList.remove('hidden');
+                runningControls.classList.add('hidden');
+            }
+        }).catch(() => {});
+    }
     function fetchProfiles(customPath = null) {
         let url = '/api/profiles';
         if (customPath) {

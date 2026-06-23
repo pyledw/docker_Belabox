@@ -1,6 +1,8 @@
 import os
 import json
 import subprocess
+import psutil
+import obsws_python as obs
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -89,6 +91,11 @@ def update_service(profile_name):
 
 @app.route('/api/launch', methods=['POST'])
 def launch_obs():
+    # Prevent multiple instances
+    for p in psutil.process_iter(['name']):
+        if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
+            return jsonify({"error": "OBS is already running. Please close it first."}), 400
+
     req_data = request.json
     profile = req_data.get('profile', '')
     start_stream = req_data.get('start_stream', False)
@@ -112,6 +119,47 @@ def launch_obs():
         return jsonify({"status": "success", "message": "OBS launched successfully!"})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+@app.route('/api/status', methods=['GET'])
+def get_status():
+    obs_running = False
+    for p in psutil.process_iter(['name']):
+        if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
+            obs_running = True
+            break
+    return jsonify({"obs_running": obs_running})
+
+@app.route('/api/terminate', methods=['POST'])
+def terminate_obs():
+    killed = False
+    for p in psutil.process_iter(['name']):
+        if p.info['name'] and p.info['name'].lower() in ['obs64.exe', 'obs.exe', 'obs']:
+            try:
+                p.kill()
+                killed = True
+            except:
+                pass
+    return jsonify({"status": "success" if killed else "not_running"})
+
+@app.route('/api/stream_control', methods=['POST'])
+def stream_control():
+    req_data = request.json
+    action = req_data.get('action') # 'start' or 'stop'
+    ws_port = req_data.get('ws_port', 4455)
+    ws_pass = req_data.get('ws_pass', '')
+    
+    try:
+        cl = obs.ReqClient(host='localhost', port=int(ws_port), password=ws_pass, timeout=3)
+        if action == 'start':
+            cl.start_stream()
+            return jsonify({"status": "success", "message": "Stream started"})
+        elif action == 'stop':
+            cl.stop_stream()
+            return jsonify({"status": "success", "message": "Stream stopped"})
+        else:
+            return jsonify({"error": "Invalid action"}), 400
+    except Exception as e:
+        return jsonify({"error": "WebSocket Error: " + str(e)}), 500
 
 if __name__ == '__main__':
     # Running on 8081 to avoid conflict with Belabox
