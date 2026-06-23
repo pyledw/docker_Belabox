@@ -2,6 +2,7 @@ import os
 import subprocess
 import signal
 import time
+import threading
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -14,6 +15,9 @@ CONFIG_FILE = ".belabox_last_config"
 # Process management
 srtla_process = None
 ffmpeg_process = None
+current_srtla_cmd = None
+current_ffmpeg_cmd = None
+intended_state = "stopped"
 
 # Network Constants
 SRTLA_PORT = 5000
@@ -28,7 +32,8 @@ def ensure_files():
 ensure_files()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process
+    global srtla_process, ffmpeg_process, intended_state
+    intended_state = "stopped"
     
     if ffmpeg_process:
         try:
@@ -126,7 +131,7 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process
+    global srtla_process, ffmpeg_process, current_srtla_cmd, current_ffmpeg_cmd, intended_state
     data = request.json
     mode = data.get('mode')
     
@@ -164,18 +169,9 @@ def start_stream():
     with open('/tmp/srtla_stats.log', 'w') as f: f.write('')
     with open('/tmp/ffmpeg_stats.log', 'w') as f: f.write('')
 
-    # Start SRTLA
-    srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
-    srtla_log = open('/tmp/srtla_stats.log', 'a')
-    try:
-        srtla_process = subprocess.Popen(srtla_cmd, stdout=srtla_log, stderr=srtla_log)
-    except FileNotFoundError:
-        return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
+    # Build Commands
+    current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
 
-    time.sleep(1) # wait for srtla to bind
-
-    # Start FFMPEG
-    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
     ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
                    "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
 
@@ -205,23 +201,36 @@ def start_stream():
                    
     if mode == 'FFMPEG':
         stream_key = data.get('stream_key')
-        cmd = ffmpeg_base + encode_settings + ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+        current_ffmpeg_cmd = ffmpeg_base + encode_settings + ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
     elif mode == 'OBS':
         relay_port = data.get('obs_target', '7000')
-        cmd = ffmpeg_base + encode_settings + ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
+        current_ffmpeg_cmd = ffmpeg_base + encode_settings + ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
     elif mode == 'MULTI':
         targets = data.get('multi_targets', '').split('|')
-        cmd = ffmpeg_base.copy()
+        current_ffmpeg_cmd = ffmpeg_base.copy()
         for t in targets:
             if t:
-                cmd += encode_settings + ["-f", "flv", t]
+                current_ffmpeg_cmd += encode_settings + ["-f", "flv", t]
     else:
         stop_processes()
         return jsonify({"status": "error", "message": "Invalid mode"}), 400
 
+    intended_state = "running"
+    
+    srtla_log = open('/tmp/srtla_stats.log', 'a')
     try:
-        ffmpeg_process = subprocess.Popen(cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+        srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
     except FileNotFoundError:
+        intended_state = "stopped"
+        return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
+
+    time.sleep(1) # wait for srtla to bind
+
+    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+    try:
+        ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+    except FileNotFoundError:
+        intended_state = "stopped"
         stop_processes()
         return jsonify({"status": "error", "message": "ffmpeg not found in PATH."}), 500
         
@@ -262,6 +271,30 @@ def get_status():
         "srtla_log": srtla_log,
         "ffmpeg_log": ffmpeg_log
     })
+
+def watchdog():
+    global srtla_process, ffmpeg_process
+    while True:
+        if intended_state == "running":
+            # Check SRTLA
+            if current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None):
+                srtla_log = open('/tmp/srtla_stats.log', 'a')
+                try:
+                    srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
+                except Exception as e:
+                    print("Error restarting srtla:", e)
+            
+            # Check FFMPEG
+            if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):
+                time.sleep(1) # Backoff
+                ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+                try:
+                    ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+                except Exception as e:
+                    print("Error restarting ffmpeg:", e)
+        time.sleep(2)
+
+threading.Thread(target=watchdog, daemon=True).start()
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8080)
