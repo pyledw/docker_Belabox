@@ -130,11 +130,28 @@ def start_stream():
     data = request.json
     mode = data.get('mode')
     
+    video_codec = data.get('video_codec', 'copy')
+    video_bitrate = data.get('video_bitrate', '')
+    audio_bitrate = data.get('audio_bitrate', '')
+    resolution = data.get('resolution', '')
+    srt_latency = data.get('srt_latency', '2000')
+
+    try:
+        latency_us = int(srt_latency) * 1000
+    except:
+        latency_us = 2000000
+    
     stop_processes()
     
     # Save last config
     with open(CONFIG_FILE, 'w') as f:
         f.write(f'LAST_MODE="{mode}"\n')
+        f.write(f'LAST_VIDEO_CODEC="{video_codec}"\n')
+        f.write(f'LAST_VIDEO_BITRATE="{video_bitrate}"\n')
+        f.write(f'LAST_AUDIO_BITRATE="{audio_bitrate}"\n')
+        f.write(f'LAST_RESOLUTION="{resolution}"\n')
+        f.write(f'LAST_SRT_LATENCY="{srt_latency}"\n')
+
         if mode == 'FFMPEG':
             f.write(f'LAST_KEY_NAME="{data.get("key_name", "")}"\n')
             f.write(f'LAST_STREAM_KEY="{data.get("stream_key", "")}"\n')
@@ -149,7 +166,6 @@ def start_stream():
 
     # Start SRTLA
     srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
-    # In a real environment, we'd log this properly. We redirect to file for the frontend.
     srtla_log = open('/tmp/srtla_stats.log', 'a')
     try:
         srtla_process = subprocess.Popen(srtla_cmd, stdout=srtla_log, stderr=srtla_log)
@@ -161,20 +177,44 @@ def start_stream():
     # Start FFMPEG
     ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
     ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
-                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency=200000"]
+                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
+
+    # Build encode settings
+    encode_settings = []
+    if video_codec != 'copy':
+        encode_settings += ["-c:v", video_codec]
+        if video_bitrate:
+            # Simple maxrate/bufsize calculation for streaming stability
+            try:
+                numeric_br = int(''.join(filter(str.isdigit, video_bitrate)))
+                bufsize = f"{numeric_br * 2}k"
+            except:
+                bufsize = "4000k"
+            encode_settings += ["-b:v", video_bitrate, "-maxrate", video_bitrate, "-bufsize", bufsize]
+        if resolution:
+            encode_settings += ["-vf", f"scale={resolution}"]
+        
+        encode_settings += ["-c:a", "aac"]
+        if audio_bitrate:
+            encode_settings += ["-b:a", audio_bitrate]
+        # Adding a preset for x264 to balance CPU usage
+        if video_codec == 'libx264':
+            encode_settings += ["-preset", "veryfast", "-g", "60"]
+    else:
+        encode_settings += ["-c", "copy"]
                    
     if mode == 'FFMPEG':
         stream_key = data.get('stream_key')
-        cmd = ffmpeg_base + ["-c", "copy", "-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+        cmd = ffmpeg_base + encode_settings + ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
     elif mode == 'OBS':
         relay_port = data.get('obs_target', '7000')
-        cmd = ffmpeg_base + ["-c", "copy", "-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency=200000"]
+        cmd = ffmpeg_base + encode_settings + ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
     elif mode == 'MULTI':
         targets = data.get('multi_targets', '').split('|')
         cmd = ffmpeg_base.copy()
         for t in targets:
             if t:
-                cmd += ["-c", "copy", "-f", "flv", t]
+                cmd += encode_settings + ["-f", "flv", t]
     else:
         stop_processes()
         return jsonify({"status": "error", "message": "Invalid mode"}), 400

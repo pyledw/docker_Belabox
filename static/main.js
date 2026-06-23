@@ -19,6 +19,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const srtlaLog = document.getElementById('srtlaLog');
     const ffmpegLog = document.getElementById('ffmpegLog');
 
+    // Advanced Settings Elements
+    const setVideoCodec = document.getElementById('setVideoCodec');
+    const transcodeSettings = document.getElementById('transcodeSettings');
+    const setVideoBitrate = document.getElementById('setVideoBitrate');
+    const setAudioBitrate = document.getElementById('setAudioBitrate');
+    const setResolution = document.getElementById('setResolution');
+    const setSrtLatency = document.getElementById('setSrtLatency');
+
     // UI state
     let isRunning = false;
     let pollInterval = null;
@@ -36,6 +44,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (e.target.value === 'FFMPEG') ffmpegTargets.classList.remove('hidden');
         if (e.target.value === 'OBS') obsTargets.classList.remove('hidden');
         if (e.target.value === 'MULTI') multiTargets.classList.remove('hidden');
+    });
+
+    setVideoCodec.addEventListener('change', (e) => {
+        if (e.target.value === 'copy') {
+            transcodeSettings.classList.add('hidden');
+        } else {
+            transcodeSettings.classList.remove('hidden');
+        }
     });
 
     startBtn.addEventListener('click', startStream);
@@ -144,6 +160,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     const parts = data.last_config.LAST_OBS_TARGET.split(':');
                     if(parts.length > 1) obsPort.value = parts[1];
                 }
+                if (data.last_config.LAST_VIDEO_CODEC) {
+                    setVideoCodec.value = data.last_config.LAST_VIDEO_CODEC;
+                    setVideoCodec.dispatchEvent(new Event('change'));
+                }
+                if (data.last_config.LAST_VIDEO_BITRATE) setVideoBitrate.value = data.last_config.LAST_VIDEO_BITRATE;
+                if (data.last_config.LAST_AUDIO_BITRATE) setAudioBitrate.value = data.last_config.LAST_AUDIO_BITRATE;
+                if (data.last_config.LAST_RESOLUTION) setResolution.value = data.last_config.LAST_RESOLUTION;
+                if (data.last_config.LAST_SRT_LATENCY) setSrtLatency.value = data.last_config.LAST_SRT_LATENCY;
             });
     }
 
@@ -154,7 +178,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function startStream() {
         const mode = modeSelect.value;
-        const payload = { mode };
+        const payload = { 
+            mode,
+            video_codec: setVideoCodec.value,
+            video_bitrate: setVideoBitrate.value,
+            audio_bitrate: setAudioBitrate.value,
+            resolution: setResolution.value,
+            srt_latency: setSrtLatency.value
+        };
         
         if (mode === 'FFMPEG') {
             payload.stream_key = streamKeySelect.value;
