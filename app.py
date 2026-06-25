@@ -44,26 +44,21 @@ def ensure_files():
             
 ensure_files()
 
-class StreamSwitcher:
-    def __init__(self, timeout=5.0):
-        self.timeout = float(timeout)
-        self.last_belabox_time = 0
-        self.running = False
-        self.thread = None
-        
-    def start(self):
-        if self.running: return
+class StreamSwitcher(threading.Thread):
+    def __init__(self):
+        super().__init__()
         self.running = True
-        self.last_belabox_time = 0 # Start by defaulting to splash timeout
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        self.active_scene = "splash" # Default to splash on startup
+        self.daemon = True
         
+    def set_scene(self, scene):
+        if scene in ["belabox", "splash", "black"]:
+            self.active_scene = scene
+            
     def stop(self):
         self.running = False
-        if self.thread:
-            self.thread.join(timeout=2.0)
-            
-    def _run(self):
+        
+    def run(self):
         sock_splash = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock_splash.bind(('127.0.0.1', 10000))
         
@@ -80,23 +75,20 @@ class StreamSwitcher:
         while self.running:
             ready, _, _ = select.select(socks, [], [], 0.05)
             
-            now = time.time()
-            time_since_belabox = now - self.last_belabox_time
-            
+            # Drain all sockets to prevent buffer buildup, but only forward the active scene
             if sock_belabox in ready:
                 data, _ = sock_belabox.recvfrom(65536)
-                self.last_belabox_time = now
-                sock_out.sendto(data, ('127.0.0.1', 10002))
-                
+                if self.active_scene == "belabox":
+                    sock_out.sendto(data, ('127.0.0.1', 10002))
+                    
             if sock_black in ready:
                 data, _ = sock_black.recvfrom(65536)
-                # Forward black if Belabox is dead for > 0.5s but < timeout
-                if 0.5 < time_since_belabox <= self.timeout:
+                if self.active_scene == "black":
                     sock_out.sendto(data, ('127.0.0.1', 10002))
                     
             if sock_splash in ready:
                 data, _ = sock_splash.recvfrom(65536)
-                if time_since_belabox > self.timeout:
+                if self.active_scene == "splash":
                     sock_out.sendto(data, ('127.0.0.1', 10002))
                         
         sock_splash.close()
@@ -179,7 +171,21 @@ def upload_splash():
         return jsonify({"status": "error", "message": "No selected file"}), 400
     if file:
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'splash.jpg'))
-        return jsonify({"status": "success"})
+        return jsonify({'status': 'success', 'message': 'Splash image uploaded'})
+
+@app.route('/api/scene', methods=['POST'])
+def set_scene():
+    global stream_switcher
+    data = request.json
+    scene = data.get('scene')
+    if not scene or scene not in ["belabox", "splash", "black"]:
+        return jsonify({'status': 'error', 'message': 'Invalid scene'}), 400
+        
+    if stream_switcher:
+        stream_switcher.set_scene(scene)
+        return jsonify({'status': 'success', 'message': f'Switched to {scene}'})
+    else:
+        return jsonify({'status': 'error', 'message': 'Protection not active'}), 400
 
 @app.route('/api/keys', methods=['POST'])
 def add_key():
@@ -304,11 +310,13 @@ def start_stream():
         except: prot_bufsize = "6000k"
         
         prot_encode_settings = [
-            "-c:v", "libx264", "-preset", "veryfast",
+            "-c:v", "libx264", "-preset", "ultrafast",
             "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
             "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
             "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257"
         ]
+        
+        final_encode_settings = prot_encode_settings
         
         # 1. Splash Stream (UDP 10000)
         if os.path.exists("splash.jpg"):
@@ -340,22 +348,24 @@ def start_stream():
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
             "-map", "0:v", "-map", "0:a?",
-            "-vf", f"scale={protected_res},fps=30"
-        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"]
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
+            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
+            "-vf", f"scale={protected_res},fps=30", "-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"
+        ]
         
         # 4. Output Stream (UDP 10002 -> Target)
-        # Simply copies the normalized stream
+        # Transcode the output to ensure a unified SPS/PPS is sent to RTMP
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
             "-fflags", "+genpts+igndts+flush_packets",
             "-use_wallclock_as_timestamps", "1",
-            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1",
-            "-c", "copy"
+            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1"
         ]
-        current_ffmpeg_cmd = ffmpeg_base
+        current_ffmpeg_cmd = ffmpeg_base + final_encode_settings
         
         try:
-            stream_switcher = StreamSwitcher(timeout=float(protection_timeout))
+            stream_switcher = StreamSwitcher()
             stream_switcher.start()
         except:
             pass

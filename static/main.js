@@ -29,7 +29,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const enableProtection = document.getElementById('enableProtection');
     const protectionSettings = document.getElementById('protectionSettings');
-    const protectionTimeout = document.getElementById('protectionTimeout');
+    const sceneBtns = document.querySelectorAll('.scene-btn');
     const chooseSplashBtn = document.getElementById('chooseSplashBtn');
     const splashUpload = document.getElementById('splashUpload');
     const splashFileName = document.getElementById('splashFileName');
@@ -66,6 +66,38 @@ document.addEventListener('DOMContentLoaded', () => {
     enableProtection.addEventListener('change', (e) => {
         // We no longer hide the settings so users can upload a splash screen
         // before enabling the feature.
+    });
+
+    sceneBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (!isRunning) {
+                alert('You must start the stream before you can switch scenes.');
+                return;
+            }
+            
+            const scene = btn.getAttribute('data-scene');
+            
+            fetch('/api/scene', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ scene: scene })
+            }).then(res => res.json()).then(data => {
+                if (data.status === 'success') {
+                    // Update active button styling
+                    sceneBtns.forEach(b => {
+                        b.classList.remove('btn-primary');
+                        b.classList.add('btn-secondary');
+                    });
+                    btn.classList.remove('btn-secondary');
+                    btn.classList.add('btn-primary');
+                } else {
+                    alert('Error: ' + data.message);
+                }
+            }).catch(err => {
+                alert('Failed to switch scene.');
+            });
+        });
     });
 
     if (chooseSplashBtn) {
@@ -236,9 +268,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     enableProtection.checked = data.last_config.LAST_PROTECTION_ENABLED === 'true';
                     enableProtection.dispatchEvent(new Event('change'));
                 }
-                if (data.last_config.LAST_PROTECTION_TIMEOUT) {
-                    protectionTimeout.value = data.last_config.LAST_PROTECTION_TIMEOUT;
-                }
             });
     }
 
@@ -256,8 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
             audio_bitrate: setAudioBitrate.value,
             resolution: setResolution.value,
             srt_latency: setSrtLatency.value,
-            protection_enabled: enableProtection.checked,
-            protection_timeout: protectionTimeout.value
+            protection_enabled: enableProtection.checked
         };
         
         if (mode === 'FFMPEG') {
