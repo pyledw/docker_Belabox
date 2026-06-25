@@ -3,6 +3,8 @@ import subprocess
 import signal
 import time
 import threading
+import socket
+import select
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -11,13 +13,22 @@ app = Flask(__name__, static_folder='static', static_url_path='')
 KEY_STORE = ".stream_keys"
 SOURCE_STORE = ".stream_sources"
 CONFIG_FILE = ".belabox_last_config"
+UPLOAD_FOLDER = '.'
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
 # Process management
 srtla_process = None
 ffmpeg_process = None
+ffmpeg_splash_process = None
+ffmpeg_belabox_process = None
+
 current_srtla_cmd = None
 current_ffmpeg_cmd = None
+current_ffmpeg_splash_cmd = None
+current_ffmpeg_belabox_cmd = None
+
 intended_state = "stopped"
+stream_switcher = None
 
 # Network Constants
 SRTLA_PORT = 5000
@@ -28,28 +39,78 @@ def ensure_files():
     for f in [KEY_STORE, SOURCE_STORE]:
         if not os.path.exists(f):
             open(f, 'w').close()
-
+            
 ensure_files()
 
+class StreamSwitcher:
+    def __init__(self, timeout=5.0):
+        self.timeout = float(timeout)
+        self.last_belabox_time = 0
+        self.running = False
+        self.thread = None
+        
+    def start(self):
+        if self.running: return
+        self.running = True
+        self.last_belabox_time = 0 # Start by defaulting to splash timeout
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        
+    def stop(self):
+        self.running = False
+        if self.thread:
+            self.thread.join(timeout=2.0)
+            
+    def _run(self):
+        sock_splash = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_splash.bind(('127.0.0.1', 10000))
+        
+        sock_belabox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_belabox.bind(('127.0.0.1', 10001))
+        
+        sock_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        
+        socks = [sock_splash, sock_belabox]
+        
+        while self.running:
+            ready, _, _ = select.select(socks, [], [], 0.1)
+            for s in ready:
+                data, _ = s.recvfrom(65536)
+                if s == sock_belabox:
+                    self.last_belabox_time = time.time()
+                    sock_out.sendto(data, ('127.0.0.1', 10002))
+                elif s == sock_splash:
+                    if time.time() - self.last_belabox_time > self.timeout:
+                        sock_out.sendto(data, ('127.0.0.1', 10002))
+                        
+        sock_splash.close()
+        sock_belabox.close()
+        sock_out.close()
+
 def stop_processes():
-    global srtla_process, ffmpeg_process, intended_state
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process
+    global intended_state, stream_switcher
     intended_state = "stopped"
     
-    if ffmpeg_process:
-        try:
-            ffmpeg_process.send_signal(signal.SIGINT)
-            ffmpeg_process.wait(timeout=3)
-        except:
-            ffmpeg_process.kill()
-        ffmpeg_process = None
-        
-    if srtla_process:
-        try:
-            srtla_process.terminate()
-            srtla_process.wait(timeout=3)
-        except:
-            srtla_process.kill()
-        srtla_process = None
+    if stream_switcher:
+        stream_switcher.stop()
+        stream_switcher = None
+    
+    processes = [ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, srtla_process]
+    
+    for p in processes:
+        if p:
+            try:
+                p.send_signal(signal.SIGINT)
+                p.wait(timeout=3)
+            except:
+                try: p.kill()
+                except: pass
+                
+    ffmpeg_process = None
+    ffmpeg_splash_process = None
+    ffmpeg_belabox_process = None
+    srtla_process = None
         
     # Extra cleanup
     subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
@@ -91,6 +152,17 @@ def get_config():
         "last_config": last_config
     })
 
+@app.route('/api/splash', methods=['POST'])
+def upload_splash():
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "No file part"}), 400
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({"status": "error", "message": "No selected file"}), 400
+    if file:
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'splash.jpg'))
+        return jsonify({"status": "success"})
+
 @app.route('/api/keys', methods=['POST'])
 def add_key():
     data = request.json
@@ -131,7 +203,10 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process, current_srtla_cmd, current_ffmpeg_cmd, intended_state
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process
+    global current_srtla_cmd, current_ffmpeg_cmd, current_ffmpeg_splash_cmd, current_ffmpeg_belabox_cmd
+    global intended_state, stream_switcher
+    
     data = request.json
     mode = data.get('mode')
     
@@ -140,6 +215,9 @@ def start_stream():
     audio_bitrate = data.get('audio_bitrate', '')
     resolution = data.get('resolution', '')
     srt_latency = data.get('srt_latency', '2000')
+    
+    protection_enabled = data.get('protection_enabled', False)
+    protection_timeout = data.get('protection_timeout', '5')
 
     try:
         latency_us = int(srt_latency) * 1000
@@ -156,6 +234,8 @@ def start_stream():
         f.write(f'LAST_AUDIO_BITRATE="{audio_bitrate}"\n')
         f.write(f'LAST_RESOLUTION="{resolution}"\n')
         f.write(f'LAST_SRT_LATENCY="{srt_latency}"\n')
+        f.write(f'LAST_PROTECTION_ENABLED="{str(protection_enabled).lower()}"\n')
+        f.write(f'LAST_PROTECTION_TIMEOUT="{protection_timeout}"\n')
 
         if mode == 'FFMPEG':
             f.write(f'LAST_KEY_NAME="{data.get("key_name", "")}"\n')
@@ -169,18 +249,14 @@ def start_stream():
     with open('/tmp/srtla_stats.log', 'w') as f: f.write('')
     with open('/tmp/ffmpeg_stats.log', 'w') as f: f.write('')
 
-    # Build Commands
+    # SRTLA command
     current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
-
-    ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
-                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
 
     # Build encode settings
     encode_settings = []
     if video_codec != 'copy':
         encode_settings += ["-c:v", video_codec]
         if video_bitrate:
-            # Simple maxrate/bufsize calculation for streaming stability
             try:
                 numeric_br = int(''.join(filter(str.isdigit, video_bitrate)))
                 bufsize = f"{numeric_br * 2}k"
@@ -193,24 +269,80 @@ def start_stream():
         encode_settings += ["-c:a", "aac"]
         if audio_bitrate:
             encode_settings += ["-b:a", audio_bitrate]
-        # Adding a preset for x264 to balance CPU usage
         if video_codec == 'libx264':
             encode_settings += ["-preset", "veryfast", "-g", "60"]
     else:
         encode_settings += ["-c", "copy"]
-                   
+
+    if protection_enabled:
+        # Disconnect Protection Pipeline
+        
+        # 1. Splash Stream (UDP 10000)
+        splash_v_bitrate = video_bitrate if video_bitrate else "2500k"
+        try:
+            splash_bufsize = f"{int(''.join(filter(str.isdigit, splash_v_bitrate))) * 2}k"
+        except:
+            splash_bufsize = "5000k"
+            
+        if os.path.exists("splash.jpg"):
+            splash_input = ["-stream_loop", "-1", "-i", "splash.jpg"]
+        else:
+            splash_input = ["-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30"]
+        
+        current_ffmpeg_splash_cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "warning",
+            "-re"
+        ] + splash_input + [
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-b:v", splash_v_bitrate, "-maxrate", splash_v_bitrate, "-bufsize", splash_bufsize,
+            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
+            "-f", "mpegts", "udp://127.0.0.1:10000?pkt_size=1316"
+        ]
+        
+        # 2. Belabox Stream (UDP 10001)
+        current_ffmpeg_belabox_cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "warning",
+            "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
+            "-c", "copy", "-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"
+        ]
+        
+        # 3. Output Stream (UDP 10002 -> Target)
+        ffmpeg_base = [
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+            "-use_wallclock_as_timestamps", "1",
+            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1"
+        ]
+        current_ffmpeg_cmd = ffmpeg_base + encode_settings
+        
+        try:
+            stream_switcher = StreamSwitcher(timeout=float(protection_timeout))
+            stream_switcher.start()
+        except:
+            pass
+            
+    else:
+        # Standard Pipeline
+        current_ffmpeg_splash_cmd = None
+        current_ffmpeg_belabox_cmd = None
+        
+        ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
+                       "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
+        current_ffmpeg_cmd = ffmpeg_base + encode_settings
+        
+    # Finalize Target formatting
     if mode == 'FFMPEG':
         stream_key = data.get('stream_key')
-        current_ffmpeg_cmd = ffmpeg_base + encode_settings + ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+        current_ffmpeg_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
     elif mode == 'OBS':
         relay_port = data.get('obs_target', '7000')
-        current_ffmpeg_cmd = ffmpeg_base + encode_settings + ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
+        current_ffmpeg_cmd += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
     elif mode == 'MULTI':
         targets = data.get('multi_targets', '').split('|')
-        current_ffmpeg_cmd = ffmpeg_base.copy()
         for t in targets:
             if t:
-                current_ffmpeg_cmd += encode_settings + ["-f", "flv", t]
+                current_ffmpeg_cmd += ["-f", "flv", t]
     else:
         stop_processes()
         return jsonify({"status": "error", "message": "Invalid mode"}), 400
@@ -225,8 +357,18 @@ def start_stream():
         return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
 
     time.sleep(1) # wait for srtla to bind
-
+    
     ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+    
+    if protection_enabled:
+        try:
+            ffmpeg_splash_process = subprocess.Popen(current_ffmpeg_splash_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ffmpeg_belabox_process = subprocess.Popen(current_ffmpeg_belabox_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            intended_state = "stopped"
+            stop_processes()
+            return jsonify({"status": "error", "message": f"Failed starting protected inputs: {e}"}), 500
+
     try:
         ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
     except FileNotFoundError:
@@ -273,7 +415,7 @@ def get_status():
     })
 
 def watchdog():
-    global srtla_process, ffmpeg_process
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process
     while True:
         if intended_state == "running":
             # Check SRTLA
@@ -283,6 +425,18 @@ def watchdog():
                     srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
                 except Exception as e:
                     print("Error restarting srtla:", e)
+                    
+            # Check Splash
+            if current_ffmpeg_splash_cmd and (ffmpeg_splash_process is None or ffmpeg_splash_process.poll() is not None):
+                try:
+                    ffmpeg_splash_process = subprocess.Popen(current_ffmpeg_splash_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except: pass
+                
+            # Check Belabox
+            if current_ffmpeg_belabox_cmd and (ffmpeg_belabox_process is None or ffmpeg_belabox_process.poll() is not None):
+                try:
+                    ffmpeg_belabox_process = subprocess.Popen(current_ffmpeg_belabox_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except: pass
             
             # Check FFMPEG
             if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):

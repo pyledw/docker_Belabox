@@ -27,6 +27,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const setResolution = document.getElementById('setResolution');
     const setSrtLatency = document.getElementById('setSrtLatency');
 
+    const enableProtection = document.getElementById('enableProtection');
+    const protectionSettings = document.getElementById('protectionSettings');
+    const protectionTimeout = document.getElementById('protectionTimeout');
+    const chooseSplashBtn = document.getElementById('chooseSplashBtn');
+    const splashUpload = document.getElementById('splashUpload');
+    const splashFileName = document.getElementById('splashFileName');
+    const uploadSplashBtn = document.getElementById('uploadSplashBtn');
+    const uploadStatus = document.getElementById('uploadStatus');
+
     // UI state
     let isRunning = false;
     let pollInterval = null;
@@ -53,6 +62,64 @@ document.addEventListener('DOMContentLoaded', () => {
             transcodeSettings.classList.remove('hidden');
         }
     });
+
+    enableProtection.addEventListener('change', (e) => {
+        if (e.target.checked) {
+            protectionSettings.classList.remove('hidden');
+        } else {
+            protectionSettings.classList.add('hidden');
+        }
+    });
+
+    if (chooseSplashBtn) {
+        chooseSplashBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            splashUpload.click();
+        });
+    }
+
+    if (splashUpload) {
+        splashUpload.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                splashFileName.textContent = e.target.files[0].name;
+                uploadSplashBtn.style.display = 'inline-block';
+                uploadStatus.textContent = '';
+            } else {
+                splashFileName.textContent = 'No file chosen';
+                uploadSplashBtn.style.display = 'none';
+            }
+        });
+    }
+
+    if (uploadSplashBtn) {
+        uploadSplashBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (splashUpload.files.length === 0) return;
+            
+            const formData = new FormData();
+            formData.append('file', splashUpload.files[0]);
+            
+            uploadStatus.textContent = 'Uploading...';
+            uploadStatus.style.color = 'var(--text)';
+            
+            fetch('/api/splash', {
+                method: 'POST',
+                body: formData
+            }).then(res => res.json()).then(data => {
+                if (data.status === 'success') {
+                    uploadStatus.textContent = 'Upload successful!';
+                    uploadStatus.style.color = 'var(--success)';
+                    uploadSplashBtn.style.display = 'none';
+                } else {
+                    uploadStatus.textContent = 'Error: ' + data.message;
+                    uploadStatus.style.color = 'var(--danger)';
+                }
+            }).catch(err => {
+                uploadStatus.textContent = 'Upload failed.';
+                uploadStatus.style.color = 'var(--danger)';
+            });
+        });
+    }
 
     startBtn.addEventListener('click', startStream);
     stopBtn.addEventListener('click', stopStream);
@@ -168,6 +235,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.last_config.LAST_AUDIO_BITRATE) setAudioBitrate.value = data.last_config.LAST_AUDIO_BITRATE;
                 if (data.last_config.LAST_RESOLUTION) setResolution.value = data.last_config.LAST_RESOLUTION;
                 if (data.last_config.LAST_SRT_LATENCY) setSrtLatency.value = data.last_config.LAST_SRT_LATENCY;
+                if (data.last_config.LAST_PROTECTION_ENABLED) {
+                    enableProtection.checked = data.last_config.LAST_PROTECTION_ENABLED === 'true';
+                    enableProtection.dispatchEvent(new Event('change'));
+                }
+                if (data.last_config.LAST_PROTECTION_TIMEOUT) {
+                    protectionTimeout.value = data.last_config.LAST_PROTECTION_TIMEOUT;
+                }
             });
     }
 
@@ -184,7 +258,9 @@ document.addEventListener('DOMContentLoaded', () => {
             video_bitrate: setVideoBitrate.value,
             audio_bitrate: setAudioBitrate.value,
             resolution: setResolution.value,
-            srt_latency: setSrtLatency.value
+            srt_latency: setSrtLatency.value,
+            protection_enabled: enableProtection.checked,
+            protection_timeout: protectionTimeout.value
         };
         
         if (mode === 'FFMPEG') {
