@@ -64,11 +64,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     enableProtection.addEventListener('change', (e) => {
-        if (e.target.checked) {
-            protectionSettings.classList.remove('hidden');
-        } else {
-            protectionSettings.classList.add('hidden');
-        }
+        // We no longer hide the settings so users can upload a splash screen
+        // before enabling the feature.
     });
 
     if (chooseSplashBtn) {

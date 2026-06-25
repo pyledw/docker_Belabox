@@ -74,14 +74,18 @@ class StreamSwitcher:
         
         while self.running:
             ready, _, _ = select.select(socks, [], [], 0.1)
-            for s in ready:
-                data, _ = s.recvfrom(65536)
-                if s == sock_belabox:
-                    self.last_belabox_time = time.time()
+            
+            # Process Belabox first to update the timestamp immediately
+            if sock_belabox in ready:
+                data, _ = sock_belabox.recvfrom(65536)
+                self.last_belabox_time = time.time()
+                sock_out.sendto(data, ('127.0.0.1', 10002))
+                
+            # Then process Splash, and drop if Belabox is active
+            if sock_splash in ready:
+                data, _ = sock_splash.recvfrom(65536)
+                if time.time() - self.last_belabox_time > self.timeout:
                     sock_out.sendto(data, ('127.0.0.1', 10002))
-                elif s == sock_splash:
-                    if time.time() - self.last_belabox_time > self.timeout:
-                        sock_out.sendto(data, ('127.0.0.1', 10002))
                         
         sock_splash.close()
         sock_belabox.close()
@@ -298,6 +302,7 @@ def start_stream():
             "-c:v", "libx264", "-preset", "ultrafast",
             "-b:v", splash_v_bitrate, "-maxrate", splash_v_bitrate, "-bufsize", splash_bufsize,
             "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
+            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257",
             "-f", "mpegts", "udp://127.0.0.1:10000?pkt_size=1316"
         ]
         
@@ -305,12 +310,16 @@ def start_stream():
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
-            "-c", "copy", "-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"
+            "-map", "0:v", "-map", "0:a?",
+            "-c", "copy", 
+            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257",
+            "-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"
         ]
         
         # 3. Output Stream (UDP 10002 -> Target)
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+            "-fflags", "+genpts+igndts+flush_packets",
             "-use_wallclock_as_timestamps", "1",
             "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1"
         ]
