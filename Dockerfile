@@ -11,7 +11,9 @@ RUN apt-get update && \
     git \
     build-essential \
     zlib1g-dev \
-    libssl-dev && \
+    libssl-dev \
+    nginx \
+    libnginx-mod-rtmp && \
     rm -rf /var/lib/apt/lists/*
 
 # Build srtla
@@ -32,6 +34,7 @@ COPY . .
 
 # Expose ports
 EXPOSE 8080/tcp
+EXPOSE 1935/tcp
 EXPOSE 5000/udp
 EXPOSE 7000/udp
 

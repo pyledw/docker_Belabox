@@ -22,6 +22,7 @@ ffmpeg_process = None
 ffmpeg_splash_process = None
 ffmpeg_belabox_process = None
 ffmpeg_black_process = None
+nginx_process = None
 
 current_srtla_cmd = None
 current_ffmpeg_cmd = None
@@ -97,7 +98,7 @@ class StreamSwitcher(threading.Thread):
         sock_out.close()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
     global intended_state, stream_switcher
     intended_state = "stopped"
     
@@ -105,7 +106,7 @@ def stop_processes():
         stream_switcher.stop()
         stream_switcher = None
     
-    processes = [ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, srtla_process]
+    processes = [ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, srtla_process, nginx_process]
     
     for p in processes:
         if p:
@@ -121,6 +122,7 @@ def stop_processes():
     ffmpeg_belabox_process = None
     ffmpeg_black_process = None
     srtla_process = None
+    nginx_process = None
         
     # Extra cleanup
     subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
@@ -227,7 +229,7 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
     global current_srtla_cmd, current_ffmpeg_cmd, current_ffmpeg_splash_cmd, current_ffmpeg_belabox_cmd, current_ffmpeg_black_cmd
     global intended_state, stream_switcher
     
@@ -339,9 +341,11 @@ def start_stream():
         ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10003?pkt_size=1316"]
         
         # 3. Belabox Stream (UDP 10001) - TRANSCODED to match
+        # Critical Fix: Added timeout=2000000 to srt input so it cleanly exits and restarts if belabox drops,
+        # preventing the permanent zombie state that caused "never getting data back".
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
-            "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
+            "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000",
             "-map", "0:v", "-map", "0:a?",
             "-vf", f"scale={protected_res},fps=30"
         ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"]
@@ -351,6 +355,7 @@ def start_stream():
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
             "-fflags", "+genpts+igndts+flush_packets",
             "-use_wallclock_as_timestamps", "1",
+            "-timeout", "1000000", # 1 second timeout on reading UDP
             "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1",
             "-vf", "setpts=N/FRAME_RATE/TB,fps=30",
             "-af", "asetpts=N/SR/TB,aresample=async=1"
@@ -375,7 +380,7 @@ def start_stream():
         current_ffmpeg_black_cmd = None
         
         ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
-                       "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
+                       "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000"]
         current_ffmpeg_cmd = ffmpeg_base + encode_settings
         
     # Finalize Target formatting
@@ -463,9 +468,17 @@ def get_status():
     })
 
 def watchdog():
-    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
     while True:
         if intended_state == "running":
+            # Check NGINX
+            if nginx_process is None or nginx_process.poll() is not None:
+                try:
+                    nginx_conf_path = os.path.abspath('nginx.conf')
+                    nginx_process = subprocess.Popen(["nginx", "-c", nginx_conf_path, "-g", "daemon off;"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception as e:
+                    pass
+
             # Check SRTLA
             if current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None):
                 srtla_log = open('/tmp/srtla_stats.log', 'a')
