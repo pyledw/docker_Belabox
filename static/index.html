@@ -126,39 +126,6 @@
                             <input type="number" id="setSrtLatency" value="2000" placeholder="e.g. 2000">
                             <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">Higher latency improves stability over bad cellular connections.</p>
                         </div>
-                        
-                        <hr class="settings-divider">
-                        <h3>Disconnect Protection</h3>
-                        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">Seamlessly fallback to a splash screen if the belabox stream disconnects.</p>
-                        
-                        <div class="form-group checkbox-group" style="margin-bottom: 1rem;">
-                            <label class="checkbox-label" style="font-weight: 600;">
-                                <input type="checkbox" id="enableProtection"> Enable Disconnect Protection
-                            </label>
-                        </div>
-                        
-                        <div id="protectionSettings" style="background: rgba(0,0,0,0.1); padding: 1rem; border-radius: 6px; margin-top: 1rem;">
-                            <div class="form-group" style="margin-bottom: 1rem;">
-                                <label style="font-weight: 600; color: var(--accent);">Manual Scene Control (Live)</label>
-                                <div id="sceneControls" style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
-                                    <button class="btn btn-secondary scene-btn" data-scene="black" style="flex: 1;">⬛ Black</button>
-                                    <button class="btn btn-primary scene-btn" data-scene="splash" style="flex: 1;">🖼️ Splash</button>
-                                    <button class="btn btn-secondary scene-btn" data-scene="belabox" style="flex: 1;">🎥 Belabox</button>
-                                </div>
-                                <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">Click to instantly switch the live feed. (Requires engine to be running)</p>
-                            </div>
-                            <hr class="settings-divider" style="margin: 1rem 0;">
-                            <div class="form-group">
-                                <label>Splash Screen Image</label>
-                                <div class="upload-container" style="display: flex; align-items: center; gap: 10px; margin-top: 0.5rem;">
-                                    <input type="file" id="splashUpload" accept="image/*" style="display: none;">
-                                    <button id="chooseSplashBtn" class="btn btn-secondary">Choose Image</button>
-                                    <span id="splashFileName" class="file-name" style="color: var(--text-muted); font-size: 0.9rem;">No file chosen</span>
-                                </div>
-                                <button id="uploadSplashBtn" class="btn btn-primary" style="margin-top: 1rem; display: none;">Upload Image</button>
-                                <div id="uploadStatus" style="font-size: 0.85rem; margin-top: 0.5rem;"></div>
-                            </div>
-                        </div>
                     </div>
                 </div>
             </section>
