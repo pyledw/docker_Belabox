@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,6 +8,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
 </head>
+
 <body>
     <div class="app-container">
         <header>
@@ -25,7 +27,7 @@
             <section class="control-panel">
                 <div class="card premium-card">
                     <h2>Stream Controls</h2>
-                    
+
                     <div class="form-group">
                         <label for="modeSelect">Streaming Mode</label>
                         <select id="modeSelect">
@@ -56,7 +58,9 @@
                     <div id="multiTargets" class="mode-targets hidden">
                         <div class="form-group">
                             <label>Select Multi-Stream Destinations</label>
-                            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Select one or more streams below. To add new destinations, use the <strong>Manage Destinations</strong> panel on the right.</p>
+                            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Select one
+                                or more streams below. To add new destinations, use the <strong>Manage
+                                    Destinations</strong> panel on the right.</p>
                             <div id="multiCheckboxes" class="checkbox-group"></div>
                         </div>
                     </div>
@@ -75,7 +79,7 @@
                         <button class="tab-btn" data-target="manageSources">RTMP Sources</button>
                         <button class="tab-btn" data-target="advancedSettings">Advanced Settings</button>
                     </div>
-                    
+
                     <div class="tab-content active" id="manageKeys">
                         <div class="input-group">
                             <input type="text" id="newKeyName" placeholder="Name (e.g. MainChannel)">
@@ -84,7 +88,7 @@
                         </div>
                         <ul class="item-list" id="keyList"></ul>
                     </div>
-                    
+
                     <div class="tab-content" id="manageSources">
                         <div class="input-group">
                             <input type="text" id="newSourceName" placeholder="Name (e.g. Twitch)">
@@ -93,7 +97,7 @@
                         </div>
                         <ul class="item-list" id="sourceList"></ul>
                     </div>
-                    
+
                     <!-- Advanced Settings Tab -->
                     <div class="tab-content" id="advancedSettings">
                         <div class="form-group">
@@ -124,7 +128,45 @@
                         <div class="form-group">
                             <label for="setSrtLatency">SRT Latency (ms)</label>
                             <input type="number" id="setSrtLatency" value="2000" placeholder="e.g. 2000">
-                            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">Higher latency improves stability over bad cellular connections.</p>
+                            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">Higher latency
+                                improves stability over bad cellular connections.</p>
+                        </div>
+
+                        <hr class="settings-divider">
+                        <h3>Disconnect Protection</h3>
+                        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">Seamlessly fallback to a splash screen if the belabox stream disconnects.</p>
+
+                        <div class="form-group checkbox-group" style="margin-bottom: 1rem;">
+                            <label class="checkbox-label" style="font-weight: 600;">
+                                <input type="checkbox" id="enableProtection"> Enable Disconnect Protection
+                            </label>
+                        </div>
+
+                        <div id="protectionSettings"
+                            style="background: rgba(0,0,0,0.1); padding: 1rem; border-radius: 6px; margin-top: 1rem;">
+                            <div class="form-group" style="margin-bottom: 1rem;">
+                                <label style="font-weight: 600; color: var(--accent);">Manual Scene Control (Live)</label>
+                                <div id="sceneControls" style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
+                                    <button class="btn btn-secondary scene-btn" data-scene="black" style="flex: 1;">⬛ Black</button>
+                                    <button class="btn btn-primary scene-btn" data-scene="splash" style="flex: 1;">🖼️ Splash</button>
+                                    <button class="btn btn-secondary scene-btn" data-scene="belabox" style="flex: 1;">🎥 Belabox</button>
+                                </div>
+                                <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">Click to instantly switch the live feed. (Requires engine to be running)</p>
+                            </div>
+                            <hr class="settings-divider" style="margin: 1rem 0;">
+                            <div class="form-group">
+                                <label>Splash Screen Image</label>
+                                <div class="upload-container"
+                                    style="display: flex; align-items: center; gap: 10px; margin-top: 0.5rem;">
+                                    <input type="file" id="splashUpload" accept="image/*" style="display: none;">
+                                    <button id="chooseSplashBtn" class="btn btn-secondary">Choose Image</button>
+                                    <span id="splashFileName" class="file-name"
+                                        style="color: var(--text-muted); font-size: 0.9rem;">No file chosen</span>
+                                </div>
+                                <button id="uploadSplashBtn" class="btn btn-primary"
+                                    style="margin-top: 1rem; display: none;">Upload Image</button>
+                                <div id="uploadStatus" style="font-size: 0.85rem; margin-top: 0.5rem;"></div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -158,7 +200,7 @@
                     <h2>SRTLA Connection Logs</h2>
                     <div class="log-container" id="srtlaLog">Waiting for data...</div>
                 </div>
-                
+
                 <div class="card log-card hidden" id="rawFfmpegCard">
                     <h2>FFMPEG Push Status</h2>
                     <div class="log-container" id="ffmpegLog">Waiting for data...</div>
@@ -166,7 +208,8 @@
             </section>
         </main>
     </div>
-    
+
     <script src="main.js"></script>
 </body>
+
 </html>
