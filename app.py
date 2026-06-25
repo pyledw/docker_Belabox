@@ -21,11 +21,13 @@ srtla_process = None
 ffmpeg_process = None
 ffmpeg_splash_process = None
 ffmpeg_belabox_process = None
+ffmpeg_black_process = None
 
 current_srtla_cmd = None
 current_ffmpeg_cmd = None
 current_ffmpeg_splash_cmd = None
 current_ffmpeg_belabox_cmd = None
+current_ffmpeg_black_cmd = None
 
 intended_state = "stopped"
 stream_switcher = None
@@ -68,31 +70,42 @@ class StreamSwitcher:
         sock_belabox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock_belabox.bind(('127.0.0.1', 10001))
         
+        sock_black = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_black.bind(('127.0.0.1', 10003))
+        
         sock_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         
-        socks = [sock_splash, sock_belabox]
+        socks = [sock_splash, sock_belabox, sock_black]
         
         while self.running:
-            ready, _, _ = select.select(socks, [], [], 0.1)
+            ready, _, _ = select.select(socks, [], [], 0.05)
             
-            # Process Belabox first to update the timestamp immediately
+            now = time.time()
+            time_since_belabox = now - self.last_belabox_time
+            
             if sock_belabox in ready:
                 data, _ = sock_belabox.recvfrom(65536)
-                self.last_belabox_time = time.time()
+                self.last_belabox_time = now
                 sock_out.sendto(data, ('127.0.0.1', 10002))
                 
-            # Then process Splash, and drop if Belabox is active
+            if sock_black in ready:
+                data, _ = sock_black.recvfrom(65536)
+                # Forward black if Belabox is dead for > 0.5s but < timeout
+                if 0.5 < time_since_belabox <= self.timeout:
+                    sock_out.sendto(data, ('127.0.0.1', 10002))
+                    
             if sock_splash in ready:
                 data, _ = sock_splash.recvfrom(65536)
-                if time.time() - self.last_belabox_time > self.timeout:
+                if time_since_belabox > self.timeout:
                     sock_out.sendto(data, ('127.0.0.1', 10002))
                         
         sock_splash.close()
         sock_belabox.close()
+        sock_black.close()
         sock_out.close()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process
+    global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process
     global intended_state, stream_switcher
     intended_state = "stopped"
     
@@ -100,7 +113,7 @@ def stop_processes():
         stream_switcher.stop()
         stream_switcher = None
     
-    processes = [ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, srtla_process]
+    processes = [ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, srtla_process]
     
     for p in processes:
         if p:
@@ -114,6 +127,7 @@ def stop_processes():
     ffmpeg_process = None
     ffmpeg_splash_process = None
     ffmpeg_belabox_process = None
+    ffmpeg_black_process = None
     srtla_process = None
         
     # Extra cleanup
@@ -256,7 +270,7 @@ def start_stream():
     # SRTLA command
     current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
 
-    # Build encode settings
+    # Build standard encode settings (used if protection is OFF)
     encode_settings = []
     if video_codec != 'copy':
         encode_settings += ["-c:v", video_codec]
@@ -279,51 +293,66 @@ def start_stream():
         encode_settings += ["-c", "copy"]
 
     if protection_enabled:
-        # Disconnect Protection Pipeline
+        # AGGRESSIVE PROTECTION: Transcode ALL inputs (Splash, Black, Belabox) to an identical format.
+        # This guarantees the switcher outputs an unbroken, perfectly standardized stream.
+        protected_res = resolution if resolution else "1920:1080"
+        protected_res = protected_res.replace(":-2", ":1080")
+        if "x" in protected_res: protected_res = protected_res.replace("x", ":")
+        
+        prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
+        try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
+        except: prot_bufsize = "6000k"
+        
+        prot_encode_settings = [
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
+            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
+            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257"
+        ]
         
         # 1. Splash Stream (UDP 10000)
-        splash_v_bitrate = video_bitrate if video_bitrate else "2500k"
-        try:
-            splash_bufsize = f"{int(''.join(filter(str.isdigit, splash_v_bitrate))) * 2}k"
-        except:
-            splash_bufsize = "5000k"
-            
         if os.path.exists("splash.jpg"):
             splash_input = ["-stream_loop", "-1", "-i", "splash.jpg"]
+            splash_vf = f"scale={protected_res}:force_original_aspect_ratio=decrease,pad={protected_res}:(ow-iw)/2:(oh-ih)/2,fps=30"
         else:
-            splash_input = ["-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30"]
+            splash_input = ["-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30"]
+            splash_vf = f"fps=30"
         
         current_ffmpeg_splash_cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "warning",
-            "-re"
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re"
         ] + splash_input + [
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
             "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "ultrafast",
-            "-b:v", splash_v_bitrate, "-maxrate", splash_v_bitrate, "-bufsize", splash_bufsize,
-            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
-            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257",
-            "-f", "mpegts", "udp://127.0.0.1:10000?pkt_size=1316"
-        ]
+            "-vf", splash_vf
+        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10000?pkt_size=1316"]
         
-        # 2. Belabox Stream (UDP 10001)
+        # 2. Black Stream (UDP 10003)
+        current_ffmpeg_black_cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re",
+            "-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v", "-map", "1:a",
+            "-vf", "fps=30"
+        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10003?pkt_size=1316"]
+        
+        # 3. Belabox Stream (UDP 10001) - TRANSCODED to match
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
             "-map", "0:v", "-map", "0:a?",
-            "-c", "copy", 
-            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257",
-            "-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"
-        ]
+            "-vf", f"scale={protected_res},fps=30"
+        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"]
         
-        # 3. Output Stream (UDP 10002 -> Target)
+        # 4. Output Stream (UDP 10002 -> Target)
+        # Simply copies the normalized stream
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
             "-fflags", "+genpts+igndts+flush_packets",
             "-use_wallclock_as_timestamps", "1",
-            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1"
+            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1",
+            "-c", "copy"
         ]
-        current_ffmpeg_cmd = ffmpeg_base + encode_settings
+        current_ffmpeg_cmd = ffmpeg_base
         
         try:
             stream_switcher = StreamSwitcher(timeout=float(protection_timeout))
@@ -335,6 +364,7 @@ def start_stream():
         # Standard Pipeline
         current_ffmpeg_splash_cmd = None
         current_ffmpeg_belabox_cmd = None
+        current_ffmpeg_black_cmd = None
         
         ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
                        "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
@@ -373,6 +403,7 @@ def start_stream():
         try:
             ffmpeg_splash_process = subprocess.Popen(current_ffmpeg_splash_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             ffmpeg_belabox_process = subprocess.Popen(current_ffmpeg_belabox_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ffmpeg_black_process = subprocess.Popen(current_ffmpeg_black_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             intended_state = "stopped"
             stop_processes()
@@ -439,6 +470,12 @@ def watchdog():
             if current_ffmpeg_splash_cmd and (ffmpeg_splash_process is None or ffmpeg_splash_process.poll() is not None):
                 try:
                     ffmpeg_splash_process = subprocess.Popen(current_ffmpeg_splash_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except: pass
+                
+            # Check Black
+            if current_ffmpeg_black_cmd and (ffmpeg_black_process is None or ffmpeg_black_process.poll() is not None):
+                try:
+                    ffmpeg_black_process = subprocess.Popen(current_ffmpeg_black_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except: pass
                 
             # Check Belabox
