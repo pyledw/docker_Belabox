@@ -27,14 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const setResolution = document.getElementById('setResolution');
     const setSrtLatency = document.getElementById('setSrtLatency');
 
-    const enableProtection = document.getElementById('enableProtection');
-    const protectionSettings = document.getElementById('protectionSettings');
-    const sceneBtns = document.querySelectorAll('.scene-btn');
-    const chooseSplashBtn = document.getElementById('chooseSplashBtn');
-    const splashUpload = document.getElementById('splashUpload');
-    const splashFileName = document.getElementById('splashFileName');
-    const uploadSplashBtn = document.getElementById('uploadSplashBtn');
-    const uploadStatus = document.getElementById('uploadStatus');
+
 
     // UI state
     let isRunning = false;
@@ -63,95 +56,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    enableProtection.addEventListener('change', (e) => {
-        if (e.target.checked) {
-            protectionSettings.classList.remove('hidden');
-        } else {
-            protectionSettings.classList.add('hidden');
-        }
-    });
 
-    sceneBtns.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            if (!isRunning) {
-                alert('You must start the stream before you can switch scenes.');
-                return;
-            }
-            
-            const scene = btn.getAttribute('data-scene');
-            
-            fetch('/api/scene', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scene: scene })
-            }).then(res => res.json()).then(data => {
-                if (data.status === 'success') {
-                    // Update active button styling
-                    sceneBtns.forEach(b => {
-                        b.classList.remove('btn-primary');
-                        b.classList.add('btn-secondary');
-                    });
-                    btn.classList.remove('btn-secondary');
-                    btn.classList.add('btn-primary');
-                } else {
-                    alert('Error: ' + data.message);
-                }
-            }).catch(err => {
-                alert('Failed to switch scene.');
-            });
-        });
-    });
-
-    if (chooseSplashBtn) {
-        chooseSplashBtn.addEventListener('click', (e) => {
-            e.preventDefault();
-            splashUpload.click();
-        });
-    }
-
-    if (splashUpload) {
-        splashUpload.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) {
-                splashFileName.textContent = e.target.files[0].name;
-                uploadSplashBtn.style.display = 'inline-block';
-                uploadStatus.textContent = '';
-            } else {
-                splashFileName.textContent = 'No file chosen';
-                uploadSplashBtn.style.display = 'none';
-            }
-        });
-    }
-
-    if (uploadSplashBtn) {
-        uploadSplashBtn.addEventListener('click', (e) => {
-            e.preventDefault();
-            if (splashUpload.files.length === 0) return;
-
-            const formData = new FormData();
-            formData.append('file', splashUpload.files[0]);
-
-            uploadStatus.textContent = 'Uploading...';
-            uploadStatus.style.color = 'var(--text)';
-
-            fetch('/api/splash', {
-                method: 'POST',
-                body: formData
-            }).then(res => res.json()).then(data => {
-                if (data.status === 'success') {
-                    uploadStatus.textContent = 'Upload successful!';
-                    uploadStatus.style.color = 'var(--success)';
-                    uploadSplashBtn.style.display = 'none';
-                } else {
-                    uploadStatus.textContent = 'Error: ' + data.message;
-                    uploadStatus.style.color = 'var(--danger)';
-                }
-            }).catch(err => {
-                uploadStatus.textContent = 'Upload failed.';
-                uploadStatus.style.color = 'var(--danger)';
-            });
-        });
-    }
 
     startBtn.addEventListener('click', startStream);
     stopBtn.addEventListener('click', stopStream);
@@ -267,10 +172,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.last_config.LAST_AUDIO_BITRATE) setAudioBitrate.value = data.last_config.LAST_AUDIO_BITRATE;
                 if (data.last_config.LAST_RESOLUTION) setResolution.value = data.last_config.LAST_RESOLUTION;
                 if (data.last_config.LAST_SRT_LATENCY) setSrtLatency.value = data.last_config.LAST_SRT_LATENCY;
-                if (data.last_config.LAST_PROTECTION_ENABLED) {
-                    enableProtection.checked = data.last_config.LAST_PROTECTION_ENABLED === 'true';
-                    enableProtection.dispatchEvent(new Event('change'));
-                }
+
             });
     }
 
@@ -287,8 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
             video_bitrate: setVideoBitrate.value,
             audio_bitrate: setAudioBitrate.value,
             resolution: setResolution.value,
-            srt_latency: setSrtLatency.value,
-            protection_enabled: enableProtection.checked
+            srt_latency: setSrtLatency.value
         };
 
         if (mode === 'FFMPEG') {
