@@ -5,6 +5,7 @@ import time
 import threading
 import socket
 import select
+import queue
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -18,11 +19,10 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
 # Process management
 srtla_process = None
-ffmpeg_process = None
 nginx_process = None
+stream_manager = None
 
 current_srtla_cmd = None
-current_ffmpeg_cmd = None
 
 intended_state = "stopped"
 
@@ -38,12 +38,109 @@ def ensure_files():
             
 ensure_files()
 
+class FfmpegProcess:
+    def __init__(self, cmd, log_file=None):
+        self.cmd = cmd
+        self.log_file = log_file
+        self.process = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        self.q = queue.Queue()
+        self.thread = threading.Thread(target=self._reader, daemon=True)
+        self.thread.start()
+        
+    def _reader(self):
+        for line in iter(self.process.stderr.readline, b''):
+            decoded = line.decode('utf-8', errors='ignore')
+            if self.log_file:
+                with open(self.log_file, "a") as f:
+                    f.write(decoded)
+                    f.flush()
+            self.q.put(decoded)
+                
+    def check_time_advanced(self):
+        advanced = False
+        while not self.q.empty():
+            line = self.q.get_nowait()
+            if "time=" in line:
+                advanced = True
+        return advanced
+        
+    def kill(self):
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+class StreamManager(threading.Thread):
+    def __init__(self, main_cmd, black_cmd, probe_cmd):
+        super().__init__()
+        self.daemon = True
+        self.running = True
+        self.state = "WAITING"
+        self.main_cmd = main_cmd
+        self.black_cmd = black_cmd
+        self.probe_cmd = probe_cmd
+        
+        self.probe_process = None
+        self.main_process = None
+        self.black_process = None
+        
+        self.last_data_time = time.time()
+        
+    def kill_all(self):
+        if self.probe_process: self.probe_process.kill()
+        if self.main_process: self.main_process.kill()
+        if self.black_process: self.black_process.kill()
+        self.probe_process = None
+        self.main_process = None
+        self.black_process = None
+        
+    def stop(self):
+        self.running = False
+        self.kill_all()
+        
+    def run(self):
+        self.probe_process = FfmpegProcess(self.probe_cmd)
+        
+        while self.running:
+            if self.state == "WAITING":
+                if self.probe_process and self.probe_process.check_time_advanced():
+                    self.kill_all()
+                    self.main_process = FfmpegProcess(self.main_cmd, '/tmp/ffmpeg_stats.log')
+                    self.last_data_time = time.time()
+                    self.state = "LIVE"
+                    
+            elif self.state == "LIVE":
+                if self.main_process and self.main_process.check_time_advanced():
+                    self.last_data_time = time.time()
+                    
+                if time.time() - self.last_data_time > 10.0:
+                    self.kill_all()
+                    self.black_process = FfmpegProcess(self.black_cmd, '/tmp/ffmpeg_stats.log')
+                    self.probe_process = FfmpegProcess(self.probe_cmd)
+                    self.state = "BLACK"
+                    
+                elif self.main_process and self.main_process.process.poll() is not None:
+                     self.main_process = FfmpegProcess(self.main_cmd, '/tmp/ffmpeg_stats.log')
+                     self.last_data_time = time.time()
+                    
+            elif self.state == "BLACK":
+                if self.probe_process and self.probe_process.check_time_advanced():
+                    self.kill_all()
+                    self.main_process = FfmpegProcess(self.main_cmd, '/tmp/ffmpeg_stats.log')
+                    self.last_data_time = time.time()
+                    self.state = "LIVE"
+                    
+            time.sleep(0.5)
+
 def stop_processes():
-    global srtla_process, ffmpeg_process, nginx_process
+    global srtla_process, nginx_process, stream_manager
     global intended_state
     intended_state = "stopped"
     
-    processes = [ffmpeg_process, srtla_process, nginx_process]
+    if stream_manager:
+        stream_manager.stop()
+        stream_manager = None
+    
+    processes = [srtla_process, nginx_process]
     
     for p in processes:
         if p:
@@ -54,7 +151,6 @@ def stop_processes():
                 try: p.kill()
                 except: pass
                 
-    ffmpeg_process = None
     srtla_process = None
     nginx_process = None
         
@@ -208,24 +304,38 @@ def start_stream():
 
     ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
                    "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000"]
-    current_ffmpeg_cmd = ffmpeg_base + encode_settings
-    
-    # Finalize Target formatting
+    targets = []
     if mode == 'FFMPEG':
         stream_key = data.get('stream_key')
-        current_ffmpeg_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+        targets += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
     elif mode == 'OBS':
         relay_port = data.get('obs_target', '7000')
-        current_ffmpeg_cmd += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
+        targets += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
     elif mode == 'MULTI':
-        targets = data.get('multi_targets', '').split('|')
-        for t in targets:
+        tgt_list = data.get('multi_targets', '').split('|')
+        for t in tgt_list:
             if t:
-                current_ffmpeg_cmd += ["-f", "flv", t]
+                targets += ["-f", "flv", t]
     else:
         stop_processes()
         return jsonify({"status": "error", "message": "Invalid mode"}), 400
 
+    main_cmd = ffmpeg_base + encode_settings + targets
+    
+    black_cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", "-re",
+        "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+        "-c:v", "libx264", "-preset", "veryfast", "-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k", "-g", "60",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000"
+    ] + targets
+    
+    probe_cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+        "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000",
+        "-f", "null", "-"
+    ]
+    
     intended_state = "running"
     
     srtla_log = open('/tmp/srtla_stats.log', 'a')
@@ -237,18 +347,12 @@ def start_stream():
 
     time.sleep(1) # wait for srtla to bind
     
-    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
-    
-
-    try:
-        ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-    except FileNotFoundError:
-        intended_state = "stopped"
-        stop_processes()
-        return jsonify({"status": "error", "message": "ffmpeg not found in PATH."}), 500
+    global stream_manager
+    stream_manager = StreamManager(main_cmd, black_cmd, probe_cmd)
+    stream_manager.start()
         
     return jsonify({"status": "success", "message": "Processes started"})
-
+    
 @app.route('/api/stop', methods=['POST'])
 def stop_stream_api():
     stop_processes()
@@ -256,7 +360,7 @@ def stop_stream_api():
 
 @app.route('/api/status', methods=['GET'])
 def get_status():
-    global srtla_process, ffmpeg_process
+    global srtla_process
     
     is_running = False
     if srtla_process and srtla_process.poll() is None:
@@ -286,7 +390,7 @@ def get_status():
     })
 
 def watchdog():
-    global srtla_process, ffmpeg_process, nginx_process
+    global srtla_process, nginx_process
     while True:
         if intended_state == "running":
             # Check NGINX
@@ -304,15 +408,7 @@ def watchdog():
                     srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
                 except Exception as e:
                     print("Error restarting srtla:", e)
-            
-            # Check FFMPEG
-            if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):
-                time.sleep(1) # Backoff
-                ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
-                try:
-                    ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-                except Exception as e:
-                    print("Error restarting ffmpeg:", e)
+                    
         time.sleep(2)
 
 threading.Thread(target=watchdog, daemon=True).start()
