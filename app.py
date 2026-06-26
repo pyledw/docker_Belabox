@@ -407,7 +407,7 @@ def start_stream():
         
         # 4. Output Stream (Reads Raw TCP 20007/20008, Encodes to Target)
         ffmpeg_base = [
-            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+            "ffmpeg", "-hide_banner", "-loglevel", "verbose", "-stats",
             "-thread_queue_size", "1024", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
             "-thread_queue_size", "1024", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
         ]
@@ -511,7 +511,7 @@ def get_status():
         try:
             with open('/tmp/ffmpeg_stats.log', 'r') as f:
                 content = f.read().replace('\r', '\n')
-                lines = content.splitlines(True)[-10:]
+                lines = content.splitlines(True)[-50:] # Capture last 50 lines for debugging
                 if lines: ffmpeg_log = "".join(lines)
         except: pass
         
@@ -520,8 +520,8 @@ def get_status():
     if os.path.exists('/tmp/switcher_debug.log'):
         try:
             with open('/tmp/switcher_debug.log', 'r') as f:
-                lines = f.readlines()[-15:]
-                if lines: switcher_log = "\n--- SWITCHER LOGS ---\n" + "".join(lines)
+                lines = f.readlines()[-30:] # Capture last 30 lines
+                if lines: switcher_log = "\n\n--- SWITCHER DEBUG LOGS ---\n" + "".join(lines)
         except: pass
 
     return jsonify({
