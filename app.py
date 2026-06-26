@@ -5,6 +5,7 @@ import time
 import threading
 import socket
 import select
+import shutil
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -20,11 +21,15 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 srtla_process = None
 ffmpeg_process = None
 nginx_process = None
+fallback_process = None
 
 current_srtla_cmd = None
 current_ffmpeg_cmd = None
+current_fallback_cmd = None
 
 intended_state = "stopped"
+active_mode = "STOPPED"
+disconnect_time = None
 
 # Network Constants
 SRTLA_PORT = 5000
@@ -39,11 +44,13 @@ def ensure_files():
 ensure_files()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process, nginx_process
-    global intended_state
+    global srtla_process, ffmpeg_process, nginx_process, fallback_process
+    global intended_state, active_mode, disconnect_time
     intended_state = "stopped"
+    active_mode = "STOPPED"
+    disconnect_time = None
     
-    processes = [ffmpeg_process, srtla_process, nginx_process]
+    processes = [ffmpeg_process, srtla_process, nginx_process, fallback_process]
     
     for p in processes:
         if p:
@@ -57,6 +64,7 @@ def stop_processes():
     ffmpeg_process = None
     srtla_process = None
     nginx_process = None
+    fallback_process = None
         
     # Extra cleanup
     subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
@@ -140,9 +148,9 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process, nginx_process
-    global current_srtla_cmd, current_ffmpeg_cmd
-    global intended_state
+    global srtla_process, ffmpeg_process, nginx_process, fallback_process
+    global current_srtla_cmd, current_ffmpeg_cmd, current_fallback_cmd
+    global intended_state, active_mode, disconnect_time
     
     data = request.json
     mode = data.get('mode')
@@ -226,24 +234,41 @@ def start_stream():
         stop_processes()
         return jsonify({"status": "error", "message": "Invalid mode"}), 400
 
+    # Build fallback command
+    res = resolution or "1280x720"
+    v_bitrate = video_bitrate or "2000k"
+    a_bitrate = audio_bitrate or "128k"
+    
+    fallback_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-re",
+                     "-f", "lavfi", "-i", f"color=c=black:s={res}:r=30",
+                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                     "-c:v", "libx264", "-preset", "veryfast", "-b:v", v_bitrate,
+                     "-c:a", "aac", "-b:a", a_bitrate, "-g", "60"]
+    
+    current_fallback_cmd = fallback_base.copy()
+    if mode == 'FFMPEG':
+        current_fallback_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+    elif mode == 'OBS':
+        current_fallback_cmd += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener"]
+    elif mode == 'MULTI':
+        for t in targets:
+            if t:
+                current_fallback_cmd += ["-f", "flv", t]
+
     intended_state = "running"
+    active_mode = "WAITING"
+    disconnect_time = time.time()
     
     srtla_log = open('/tmp/srtla_stats.log', 'a')
     try:
         srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
     except FileNotFoundError:
         intended_state = "stopped"
+        active_mode = "STOPPED"
         return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
 
-    time.sleep(1) # wait for srtla to bind
-    
-    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
-    
-
-    try:
-        ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-    except FileNotFoundError:
-        intended_state = "stopped"
+    # Let the watchdog handle starting ffmpeg
+    if not shutil.which("ffmpeg"):
         stop_processes()
         return jsonify({"status": "error", "message": "ffmpeg not found in PATH."}), 500
         
@@ -286,7 +311,8 @@ def get_status():
     })
 
 def watchdog():
-    global srtla_process, ffmpeg_process, nginx_process
+    global srtla_process, ffmpeg_process, nginx_process, fallback_process
+    global intended_state, active_mode, disconnect_time
     while True:
         if intended_state == "running":
             # Check NGINX
@@ -305,15 +331,57 @@ def watchdog():
                 except Exception as e:
                     print("Error restarting srtla:", e)
             
-            # Check FFMPEG
-            if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):
-                time.sleep(1) # Backoff
-                ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+            # Check FFMPEG State Machine
+            if active_mode == "NORMAL":
+                if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):
+                    disconnect_time = time.time()
+                    active_mode = "WAITING"
+            
+            if active_mode == "WAITING":
+                has_data = False
                 try:
-                    ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    sock.bind(("127.0.0.1", LOCAL_SRT_PORT))
+                    sock.settimeout(0.5)
+                    data, addr = sock.recvfrom(1024)
+                    if data:
+                        has_data = True
+                except socket.timeout:
+                    pass
                 except Exception as e:
-                    print("Error restarting ffmpeg:", e)
-        time.sleep(2)
+                    pass
+                finally:
+                    sock.close()
+                
+                if has_data:
+                    # Stream is back!
+                    if fallback_process:
+                        try:
+                            fallback_process.send_signal(signal.SIGINT)
+                            fallback_process.wait(timeout=2)
+                        except:
+                            try: fallback_process.kill() 
+                            except: pass
+                        fallback_process = None
+                        
+                    disconnect_time = None
+                    active_mode = "NORMAL"
+                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+                    try:
+                        ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+                    except Exception as e:
+                        print("Error restarting ffmpeg:", e)
+                else:
+                    # No data yet
+                    if disconnect_time and (time.time() - disconnect_time > 10):
+                        if fallback_process is None or fallback_process.poll() is not None:
+                            fallback_log = open('/tmp/ffmpeg_stats.log', 'a')
+                            try:
+                                fallback_process = subprocess.Popen(current_fallback_cmd, stdout=fallback_log, stderr=fallback_log)
+                            except Exception as e:
+                                print("Error starting fallback ffmpeg:", e)
+        time.sleep(1)
 
 threading.Thread(target=watchdog, daemon=True).start()
 
