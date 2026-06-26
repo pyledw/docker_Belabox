@@ -74,6 +74,10 @@ class StreamSwitcher(threading.Thread):
         self.start_server(20005, 'black_v', self.v_size)
         self.start_server(20006, 'black_a', self.a_size)
         
+    def log(self, msg):
+        with open("/tmp/switcher_debug.log", "a") as f:
+            f.write(str(msg) + "\n")
+        
     def start_server(self, port, name, chunk_size):
         def handler():
             sock = socket.socket()
@@ -114,19 +118,26 @@ class StreamSwitcher(threading.Thread):
         
     def run(self):
         while self.running:
-            out_v = socket.socket()
-            out_a = socket.socket()
-            
             connected = False
+            self.log("Waiting for ffmpeg_out to open TCP ports 20007 and 20008...")
             while self.running and not connected:
+                out_v = socket.socket()
+                out_a = socket.socket()
                 try:
                     out_v.connect(('127.0.0.1', 20007))
+                    out_v.sendall(self.black_v) # Prevent FFmpeg probe deadlock
+                    time.sleep(0.2) # Give ffmpeg time to open the second socket
                     out_a.connect(('127.0.0.1', 20008))
+                    out_a.sendall(self.black_a)
                     connected = True
+                    self.log("Connected to ffmpeg_out successfully!")
                 except:
+                    out_v.close()
+                    out_a.close()
                     time.sleep(0.5)
                     
             next_t = time.time() + 1/30.0
+            frame_count = 0
             while self.running and connected:
                 scene = self.active_scene
                 
@@ -139,7 +150,11 @@ class StreamSwitcher(threading.Thread):
                 try:
                     out_v.sendall(v_frame)
                     out_a.sendall(a_frame)
-                except:
+                    frame_count += 1
+                    if frame_count % 150 == 0:
+                        self.log(f"Sent 150 frames. Current scene: {scene}")
+                except Exception as e:
+                    self.log(f"ffmpeg_out connection dropped: {e}")
                     break
                     
                 now = time.time()
@@ -149,6 +164,7 @@ class StreamSwitcher(threading.Thread):
                 
             out_v.close()
             out_a.close()
+            self.log("Disconnected, retrying...")
 
 def stop_processes():
     global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
