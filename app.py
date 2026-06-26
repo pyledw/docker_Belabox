@@ -408,8 +408,8 @@ def start_stream():
         # 4. Output Stream (Reads Raw TCP 20007/20008, Encodes to Target)
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
-            "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
-            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
+            "-thread_queue_size", "1024", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
+            "-thread_queue_size", "1024", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
         ]
         prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
         try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
@@ -514,11 +514,20 @@ def get_status():
                 lines = content.splitlines(True)[-10:]
                 if lines: ffmpeg_log = "".join(lines)
         except: pass
+        
+    # Append the python switcher debug logs to the ffmpeg log view so the user can see it in the UI!
+    switcher_log = ""
+    if os.path.exists('/tmp/switcher_debug.log'):
+        try:
+            with open('/tmp/switcher_debug.log', 'r') as f:
+                lines = f.readlines()[-15:]
+                if lines: switcher_log = "\n--- SWITCHER LOGS ---\n" + "".join(lines)
+        except: pass
 
     return jsonify({
         "running": is_running,
         "srtla_log": srtla_log,
-        "ffmpeg_log": ffmpeg_log
+        "ffmpeg_log": ffmpeg_log + switcher_log
     })
 
 def watchdog():
