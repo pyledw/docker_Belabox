@@ -52,119 +52,61 @@ class StreamSwitcher(threading.Thread):
         super().__init__()
         self.running = True
         self.active_scene = 'splash'
-        self.v_size = 1920 * 1080 * 3 // 2
-        self.a_size = 6400
         self.daemon = True
-        
-        self.frames = {
-            'belabox_v': collections.deque(maxlen=1), 'belabox_a': collections.deque(maxlen=1),
-            'splash_v': collections.deque(maxlen=1), 'splash_a': collections.deque(maxlen=1),
-            'black_v': collections.deque(maxlen=1), 'black_a': collections.deque(maxlen=1)
-        }
-        
-        # Approximate YUV black (Y=16, U=128, V=128)
-        self.black_v = b'\x10' * (1920 * 1080) + b'\x80' * (1920 * 1080 // 2)
-        self.black_a = b'\x00' * self.a_size
-        
-        self.servers = []
-        self.start_server(20001, 'belabox_v', self.v_size)
-        self.start_server(20002, 'belabox_a', self.a_size)
-        self.start_server(20003, 'splash_v', self.v_size)
-        self.start_server(20004, 'splash_a', self.a_size)
-        self.start_server(20005, 'black_v', self.v_size)
-        self.start_server(20006, 'black_a', self.a_size)
         
     def log(self, msg):
         with open("/tmp/switcher_debug.log", "a") as f:
             f.write(str(msg) + "\n")
-        
-    def start_server(self, port, name, chunk_size):
-        def handler():
-            sock = socket.socket()
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(('127.0.0.1', port))
-            sock.listen(1)
-            sock.settimeout(1.0)
-            while self.running:
-                try:
-                    conn, _ = sock.accept()
-                    conn.settimeout(1.0)
-                    buf = bytearray()
-                    while self.running:
-                        try:
-                            data = conn.recv(chunk_size - len(buf))
-                            if not data: break
-                            buf.extend(data)
-                            if len(buf) == chunk_size:
-                                self.frames[name].append(bytes(buf))
-                                buf = bytearray()
-                        except socket.timeout:
-                            pass
-                except socket.timeout:
-                    pass
-                except Exception:
-                    pass
-            sock.close()
-        t = threading.Thread(target=handler, daemon=True)
-        t.start()
-        self.servers.append(t)
-        
+            
     def set_scene(self, scene):
         if scene in ["belabox", "splash", "black"]:
             self.active_scene = scene
-            
+            self.log(f"Switched to scene: {scene}")
+
+    def run(self):
+        sock_splash = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_splash.bind(('127.0.0.1', 10000))
+        
+        sock_belabox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_belabox.bind(('127.0.0.1', 10001))
+        
+        sock_black = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_black.bind(('127.0.0.1', 10003))
+        
+        sock_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        
+        socks = [sock_splash, sock_belabox, sock_black]
+        self.log("StreamSwitcher UDP started on ports 10000, 10001, 10003")
+        
+        while self.running:
+            try:
+                ready, _, _ = select.select(socks, [], [], 0.05)
+                
+                # Drain all sockets to prevent buffer buildup
+                if sock_belabox in ready:
+                    data, _ = sock_belabox.recvfrom(65536)
+                    if self.active_scene == "belabox":
+                        sock_out.sendto(data, ('127.0.0.1', 10002))
+                        
+                if sock_black in ready:
+                    data, _ = sock_black.recvfrom(65536)
+                    if self.active_scene == "black":
+                        sock_out.sendto(data, ('127.0.0.1', 10002))
+                        
+                if sock_splash in ready:
+                    data, _ = sock_splash.recvfrom(65536)
+                    if self.active_scene == "splash":
+                        sock_out.sendto(data, ('127.0.0.1', 10002))
+            except Exception as e:
+                self.log(f"Error in switcher loop: {e}")
+                
+        sock_splash.close()
+        sock_belabox.close()
+        sock_black.close()
+        sock_out.close()
+
     def stop(self):
         self.running = False
-        
-    def run(self):
-        while self.running:
-            connected = False
-            self.log("Waiting for ffmpeg_out to open TCP ports 20007 and 20008...")
-            while self.running and not connected:
-                out_v = socket.socket()
-                out_a = socket.socket()
-                try:
-                    out_v.connect(('127.0.0.1', 20007))
-                    out_v.sendall(self.black_v) # Prevent FFmpeg probe deadlock
-                    time.sleep(0.2) # Give ffmpeg time to open the second socket
-                    out_a.connect(('127.0.0.1', 20008))
-                    out_a.sendall(self.black_a)
-                    connected = True
-                    self.log("Connected to ffmpeg_out successfully!")
-                except:
-                    out_v.close()
-                    out_a.close()
-                    time.sleep(0.5)
-                    
-            next_t = time.time() + 1/30.0
-            frame_count = 0
-            while self.running and connected:
-                scene = self.active_scene
-                
-                q_v = self.frames[f'{scene}_v']
-                v_frame = q_v[-1] if q_v else (self.frames['black_v'][-1] if self.frames['black_v'] else self.black_v)
-                
-                q_a = self.frames[f'{scene}_a']
-                a_frame = q_a[-1] if q_a else (self.frames['black_a'][-1] if self.frames['black_a'] else self.black_a)
-                
-                try:
-                    out_v.sendall(v_frame)
-                    out_a.sendall(a_frame)
-                    frame_count += 1
-                    if frame_count % 150 == 0:
-                        self.log(f"Sent 150 frames. Current scene: {scene}")
-                except Exception as e:
-                    self.log(f"ffmpeg_out connection dropped: {e}")
-                    break
-                    
-                now = time.time()
-                if next_t > now:
-                    time.sleep(next_t - now)
-                next_t += 1/30.0
-                
-            out_v.close()
-            out_a.close()
-            self.log("Disconnected, retrying...")
 
 def stop_processes():
     global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
@@ -368,65 +310,64 @@ def start_stream():
     else:
         encode_settings += ["-c", "copy"]
 
+    prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
+    try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
+    except: prot_bufsize = "6000k"
+    
+    encode_settings = [
+        "-c:v", "libx264", "-preset", "veryfast",
+        "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
+        "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k"
+    ]
+
     if protection_enabled:
-        # We enforce strict 1920x1080 30fps for the raw pipe
+        # We enforce strict settings so the MPEG-TS sequences match perfectly
         protected_res = "1920:1080"
         
-        # 1. Splash Stream (Raw TCP 20003/20004)
+        shared_encode = encode_settings + ["-f", "mpegts"]
+        
         if os.path.exists("splash.jpg"):
             splash_input = ["-stream_loop", "-1", "-i", "splash.jpg"]
             splash_vf = f"scale={protected_res}:force_original_aspect_ratio=decrease,pad={protected_res}:(ow-iw)/2:(oh-ih)/2,fps=30"
         else:
             splash_input = ["-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30"]
             splash_vf = f"fps=30"
-        
+            
         current_ffmpeg_splash_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re"
         ] + splash_input + [
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", splash_vf, "-f", "rawvideo", "tcp://127.0.0.1:20003",
-            "-map", "1:a", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20004"
-        ]
+            "-vf", splash_vf
+        ] + shared_encode + ["udp://127.0.0.1:10000?pkt_size=1316"]
         
-        # 2. Black Stream (Raw TCP 20005/20006)
         current_ffmpeg_black_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re",
             "-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", "fps=30", "-f", "rawvideo", "tcp://127.0.0.1:20005",
-            "-map", "1:a", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20006"
-        ]
+            "-vf", "fps=30"
+        ] + shared_encode + ["udp://127.0.0.1:10003?pkt_size=1316"]
         
-        # 3. Belabox Stream (Raw TCP 20001/20002)
+        # Keep the 2-second timeout on the SRT listener so it cleanly restarts if connection drops
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000",
-            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", f"scale={protected_res},fps=30", "-f", "rawvideo", "tcp://127.0.0.1:20001",
-            "-map", "0:a?", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20002"
-        ]
+            "-vf", f"scale={protected_res},fps=30"
+        ] + shared_encode + ["udp://127.0.0.1:10001?pkt_size=1316"]
         
-        # 4. Output Stream (Reads Raw TCP 20007/20008, Encodes to Target)
         ffmpeg_base = [
-            "ffmpeg", "-hide_banner", "-loglevel", "verbose", "-stats",
-            "-thread_queue_size", "1024", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
-            "-thread_queue_size", "1024", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+            "-i", "udp://127.0.0.1:10002?timeout=1000000&fifo_size=50000&overrun_nonfatal=1",
+            "-c", "copy"
         ]
-        prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
-        try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
-        except: prot_bufsize = "6000k"
         
-        encode_settings = [
-            "-c:v", "libx264", "-preset", "veryfast",
-            "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
-            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k"
-        ]
-        current_ffmpeg_cmd = ffmpeg_base + encode_settings
+        current_ffmpeg_cmd = ffmpeg_base
         
         try:
             stream_switcher = StreamSwitcher()
             stream_switcher.start()
-        except:
-            pass
+        except Exception as e:
+            with open("/tmp/switcher_debug.log", "a") as f:
+                f.write(f"CRITICAL ERROR STARTING SWITCHER: {e}\n")
             
     else:
         current_ffmpeg_splash_cmd = None
