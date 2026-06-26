@@ -45,12 +45,65 @@ def ensure_files():
             
 ensure_files()
 
+import collections
+
 class StreamSwitcher(threading.Thread):
     def __init__(self):
         super().__init__()
         self.running = True
-        self.active_scene = "splash" # Default to splash on startup
+        self.active_scene = 'splash'
+        self.v_size = 1920 * 1080 * 3 // 2
+        self.a_size = 6400
         self.daemon = True
+        
+        self.frames = {
+            'belabox_v': collections.deque(maxlen=1), 'belabox_a': collections.deque(maxlen=1),
+            'splash_v': collections.deque(maxlen=1), 'splash_a': collections.deque(maxlen=1),
+            'black_v': collections.deque(maxlen=1), 'black_a': collections.deque(maxlen=1)
+        }
+        
+        # Approximate YUV black (Y=16, U=128, V=128)
+        self.black_v = b'\x10' * (1920 * 1080) + b'\x80' * (1920 * 1080 // 2)
+        self.black_a = b'\x00' * self.a_size
+        
+        self.servers = []
+        self.start_server(20001, 'belabox_v', self.v_size)
+        self.start_server(20002, 'belabox_a', self.a_size)
+        self.start_server(20003, 'splash_v', self.v_size)
+        self.start_server(20004, 'splash_a', self.a_size)
+        self.start_server(20005, 'black_v', self.v_size)
+        self.start_server(20006, 'black_a', self.a_size)
+        
+    def start_server(self, port, name, chunk_size):
+        def handler():
+            sock = socket.socket()
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(('127.0.0.1', port))
+            sock.listen(1)
+            sock.settimeout(1.0)
+            while self.running:
+                try:
+                    conn, _ = sock.accept()
+                    conn.settimeout(1.0)
+                    buf = bytearray()
+                    while self.running:
+                        try:
+                            data = conn.recv(chunk_size - len(buf))
+                            if not data: break
+                            buf.extend(data)
+                            if len(buf) == chunk_size:
+                                self.frames[name].append(bytes(buf))
+                                buf = bytearray()
+                        except socket.timeout:
+                            pass
+                except socket.timeout:
+                    pass
+                except Exception:
+                    pass
+            sock.close()
+        t = threading.Thread(target=handler, daemon=True)
+        t.start()
+        self.servers.append(t)
         
     def set_scene(self, scene):
         if scene in ["belabox", "splash", "black"]:
@@ -60,42 +113,42 @@ class StreamSwitcher(threading.Thread):
         self.running = False
         
     def run(self):
-        sock_splash = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock_splash.bind(('127.0.0.1', 10000))
-        
-        sock_belabox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock_belabox.bind(('127.0.0.1', 10001))
-        
-        sock_black = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock_black.bind(('127.0.0.1', 10003))
-        
-        sock_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        
-        socks = [sock_splash, sock_belabox, sock_black]
-        
         while self.running:
-            ready, _, _ = select.select(socks, [], [], 0.05)
+            out_v = socket.socket()
+            out_a = socket.socket()
             
-            # Drain all sockets to prevent buffer buildup, but only forward the active scene
-            if sock_belabox in ready:
-                data, _ = sock_belabox.recvfrom(65536)
-                if self.active_scene == "belabox":
-                    sock_out.sendto(data, ('127.0.0.1', 10002))
+            connected = False
+            while self.running and not connected:
+                try:
+                    out_v.connect(('127.0.0.1', 20007))
+                    out_a.connect(('127.0.0.1', 20008))
+                    connected = True
+                except:
+                    time.sleep(0.5)
                     
-            if sock_black in ready:
-                data, _ = sock_black.recvfrom(65536)
-                if self.active_scene == "black":
-                    sock_out.sendto(data, ('127.0.0.1', 10002))
+            next_t = time.time() + 1/30.0
+            while self.running and connected:
+                scene = self.active_scene
+                
+                q_v = self.frames[f'{scene}_v']
+                v_frame = q_v[-1] if q_v else (self.frames['black_v'][-1] if self.frames['black_v'] else self.black_v)
+                
+                q_a = self.frames[f'{scene}_a']
+                a_frame = q_a[-1] if q_a else (self.frames['black_a'][-1] if self.frames['black_a'] else self.black_a)
+                
+                try:
+                    out_v.sendall(v_frame)
+                    out_a.sendall(a_frame)
+                except:
+                    break
                     
-            if sock_splash in ready:
-                data, _ = sock_splash.recvfrom(65536)
-                if self.active_scene == "splash":
-                    sock_out.sendto(data, ('127.0.0.1', 10002))
-                        
-        sock_splash.close()
-        sock_belabox.close()
-        sock_black.close()
-        sock_out.close()
+                now = time.time()
+                if next_t > now:
+                    time.sleep(next_t - now)
+                next_t += 1/30.0
+                
+            out_v.close()
+            out_a.close()
 
 def stop_processes():
     global srtla_process, ffmpeg_process, ffmpeg_splash_process, ffmpeg_belabox_process, ffmpeg_black_process, nginx_process
@@ -300,22 +353,10 @@ def start_stream():
         encode_settings += ["-c", "copy"]
 
     if protection_enabled:
-        protected_res = resolution if resolution else "1920:1080"
-        protected_res = protected_res.replace(":-2", ":1080")
-        if "x" in protected_res: protected_res = protected_res.replace("x", ":")
+        # We enforce strict 1920x1080 30fps for the raw pipe
+        protected_res = "1920:1080"
         
-        prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
-        try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
-        except: prot_bufsize = "6000k"
-        
-        prot_encode_settings = [
-            "-c:v", "libx264", "-preset", "ultrafast",
-            "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
-            "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
-            "-mpegts_pmt_start_pid", "0x1000", "-streamid", "0:256", "-streamid", "1:257"
-        ]
-        
-        # 1. Splash Stream (UDP 10000)
+        # 1. Splash Stream (Raw TCP 20003/20004)
         if os.path.exists("splash.jpg"):
             splash_input = ["-stream_loop", "-1", "-i", "splash.jpg"]
             splash_vf = f"scale={protected_res}:force_original_aspect_ratio=decrease,pad={protected_res}:(ow-iw)/2:(oh-ih)/2,fps=30"
@@ -327,38 +368,32 @@ def start_stream():
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re"
         ] + splash_input + [
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v", "-map", "1:a",
-            "-vf", splash_vf
-        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10000?pkt_size=1316"]
+            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", splash_vf, "-f", "rawvideo", "tcp://127.0.0.1:20003",
+            "-map", "1:a", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20004"
+        ]
         
-        # 2. Black Stream (UDP 10003)
+        # 2. Black Stream (Raw TCP 20005/20006)
         current_ffmpeg_black_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re",
             "-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v", "-map", "1:a",
-            "-vf", "fps=30"
-        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10003?pkt_size=1316"]
+            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", "fps=30", "-f", "rawvideo", "tcp://127.0.0.1:20005",
+            "-map", "1:a", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20006"
+        ]
         
-        # 3. Belabox Stream (UDP 10001) - TRANSCODED to match
-        # Critical Fix: Added timeout=2000000 to srt input so it cleanly exits and restarts if belabox drops,
-        # preventing the permanent zombie state that caused "never getting data back".
+        # 3. Belabox Stream (Raw TCP 20001/20002)
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000",
-            "-map", "0:v", "-map", "0:a?",
-            "-vf", f"scale={protected_res},fps=30"
-        ] + prot_encode_settings + ["-f", "mpegts", "udp://127.0.0.1:10001?pkt_size=1316"]
+            "-map", "0:v", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vf", f"scale={protected_res},fps=30", "-f", "rawvideo", "tcp://127.0.0.1:20001",
+            "-map", "0:a?", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", "tcp://127.0.0.1:20002"
+        ]
         
-        # 4. Output Stream (UDP 10002 -> Target)
+        # 4. Output Stream (Reads Raw TCP 20007/20008, Encodes to Target)
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
-            "-fflags", "+genpts+igndts+flush_packets",
-            "-use_wallclock_as_timestamps", "1",
-            "-timeout", "1000000", # 1 second timeout on reading UDP
-            "-i", "udp://127.0.0.1:10002?fifo_size=500000&overrun_nonfatal=1",
-            "-vf", "setpts=N/FRAME_RATE/TB,fps=30",
-            "-af", "asetpts=N/SR/TB,aresample=async=1"
+            "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
+            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
         ]
         
         encode_settings = [
