@@ -395,6 +395,9 @@ def start_stream():
             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-i", "tcp://127.0.0.1:20007?listen=1",
             "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "tcp://127.0.0.1:20008?listen=1"
         ]
+        prot_v_bitrate = video_bitrate if video_bitrate else "3000k"
+        try: prot_bufsize = f"{int(''.join(filter(str.isdigit, prot_v_bitrate))) * 2}k"
+        except: prot_bufsize = "6000k"
         
         encode_settings = [
             "-c:v", "libx264", "-preset", "veryfast",
