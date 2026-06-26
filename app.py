@@ -315,9 +315,10 @@ def start_stream():
     except: prot_bufsize = "6000k"
     
     encode_settings = [
-        "-c:v", "libx264", "-preset", "veryfast",
+        "-c:v", "libx264", "-preset", "veryfast", "-bf", "0", "-flags", "+cgop",
         "-b:v", prot_v_bitrate, "-maxrate", prot_v_bitrate, "-bufsize", prot_bufsize,
-        "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k"
+        "-g", "60", "-c:a", "aac", "-b:a", audio_bitrate if audio_bitrate else "128k",
+        "-ar", "48000"
     ]
 
     if protection_enabled:
@@ -337,6 +338,7 @@ def start_stream():
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re"
         ] + splash_input + [
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0",
             "-vf", splash_vf
         ] + shared_encode + ["udp://127.0.0.1:10000?pkt_size=1316"]
         
@@ -344,6 +346,7 @@ def start_stream():
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-re",
             "-f", "lavfi", "-i", f"color=c=black:s={protected_res.replace(':', 'x')}:r=30",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0",
             "-vf", "fps=30"
         ] + shared_encode + ["udp://127.0.0.1:10003?pkt_size=1316"]
         
@@ -351,11 +354,14 @@ def start_stream():
         current_ffmpeg_belabox_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000",
+            "-map", "0:v:0", "-map", "0:a:0",
             "-vf", f"scale={protected_res},fps=30"
         ] + shared_encode + ["udp://127.0.0.1:10001?pkt_size=1316"]
         
         ffmpeg_base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+            "-fflags", "+genpts+igndts+discardcorrupt",
+            "-use_wallclock_as_timestamps", "1",
             "-i", "udp://127.0.0.1:10002?timeout=1000000&fifo_size=50000&overrun_nonfatal=1",
             "-c", "copy"
         ]
