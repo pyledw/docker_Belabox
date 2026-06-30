@@ -5,6 +5,7 @@ import time
 import threading
 import socket
 import select
+import shlex
 from flask import Flask, request, jsonify, send_from_directory
 
 app = Flask(__name__, static_folder='static', static_url_path='')
@@ -20,9 +21,11 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 srtla_process = None
 ffmpeg_process = None
 nginx_process = None
+gstreamer_process = None
 
 current_srtla_cmd = None
 current_ffmpeg_cmd = None
+current_gstreamer_cmd = None
 
 intended_state = "stopped"
 
@@ -39,11 +42,11 @@ def ensure_files():
 ensure_files()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process, nginx_process
+    global srtla_process, ffmpeg_process, nginx_process, gstreamer_process
     global intended_state
     intended_state = "stopped"
     
-    processes = [ffmpeg_process, srtla_process, nginx_process]
+    processes = [ffmpeg_process, srtla_process, nginx_process, gstreamer_process]
     
     for p in processes:
         if p:
@@ -57,10 +60,12 @@ def stop_processes():
     ffmpeg_process = None
     srtla_process = None
     nginx_process = None
+    gstreamer_process = None
         
     # Extra cleanup
     subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
     subprocess.run(["pkill", "-9", "-f", "ffmpeg"], stderr=subprocess.DEVNULL)
+    subprocess.run(["pkill", "-9", "-f", "gst-launch-1.0"], stderr=subprocess.DEVNULL)
 
 @app.route('/')
 def index():
@@ -98,9 +103,16 @@ def get_config():
         "last_config": last_config
     })
 
-
-
-@app.route('/api/keys', methods=['POST'])
+@app.route('/api/upload_fallback', methods=['POST'])
+def upload_fallback():
+    if 'file' not in request.files:
+        return jsonify({"status": "error", "message": "No file part"}), 400
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({"status": "error", "message": "No selected file"}), 400
+    if file:
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg'))
+        return jsonify({"status": "success"})@app.route('/api/keys', methods=['POST'])
 def add_key():
     data = request.json
     with open(KEY_STORE, 'a') as f:
@@ -140,8 +152,8 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process, nginx_process
-    global current_srtla_cmd, current_ffmpeg_cmd
+    global srtla_process, ffmpeg_process, nginx_process, gstreamer_process
+    global current_srtla_cmd, current_ffmpeg_cmd, current_gstreamer_cmd
     global intended_state
     
     data = request.json
@@ -152,6 +164,7 @@ def start_stream():
     audio_bitrate = data.get('audio_bitrate', '')
     resolution = data.get('resolution', '')
     srt_latency = data.get('srt_latency', '2000')
+    disconnect_protection = data.get('disconnect_protection', False)
 
     try:
         latency_us = int(srt_latency) * 1000
@@ -168,6 +181,7 @@ def start_stream():
         f.write(f'LAST_AUDIO_BITRATE="{audio_bitrate}"\n')
         f.write(f'LAST_RESOLUTION="{resolution}"\n')
         f.write(f'LAST_SRT_LATENCY="{srt_latency}"\n')
+        f.write(f'LAST_DISCONNECT_PROTECTION="{"true" if disconnect_protection else "false"}"\n')
 
         if mode == 'FFMPEG':
             f.write(f'LAST_KEY_NAME="{data.get("key_name", "")}"\n')
@@ -180,6 +194,7 @@ def start_stream():
     # Clear logs
     with open('/tmp/srtla_stats.log', 'w') as f: f.write('')
     with open('/tmp/ffmpeg_stats.log', 'w') as f: f.write('')
+    with open('/tmp/gstreamer_stats.log', 'w') as f: f.write('')
 
     # SRTLA command
     current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
@@ -209,22 +224,41 @@ def start_stream():
     ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
                    "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000"]
     current_ffmpeg_cmd = ffmpeg_base + encode_settings
+    current_gstreamer_cmd = None
     
     # Finalize Target formatting
-    if mode == 'FFMPEG':
+    if disconnect_protection:
+        if mode != 'FFMPEG':
+            stop_processes()
+            return jsonify({"status": "error", "message": "Disconnect Protection is currently only supported in FFMPEG (YouTube) mode."}), 400
+        
         stream_key = data.get('stream_key')
-        current_ffmpeg_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
-    elif mode == 'OBS':
-        relay_port = data.get('obs_target', '7000')
-        current_ffmpeg_cmd += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
-    elif mode == 'MULTI':
-        targets = data.get('multi_targets', '').split('|')
-        for t in targets:
-            if t:
-                current_ffmpeg_cmd += ["-f", "flv", t]
+        OUTPUT_URL = f"{YOUTUBE_URL}/{stream_key}"
+        INPUT_URL = "rtmp://127.0.0.1:1935/live/input"
+        
+        current_ffmpeg_cmd += ["-f", "flv", INPUT_URL]
+        
+        VIDEO_CAPS = "video/x-raw,width=1920,height=1080,framerate=30/1,format=I420"
+        AUDIO_CAPS = "audio/x-raw,rate=48000,channels=1,format=F32LE"
+        BUFFER_NS = "3000000000"
+        
+        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/fallback.jpg restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
+        current_gstreamer_cmd = shlex.split(gst_cmd_str)
     else:
-        stop_processes()
-        return jsonify({"status": "error", "message": "Invalid mode"}), 400
+        if mode == 'FFMPEG':
+            stream_key = data.get('stream_key')
+            current_ffmpeg_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
+        elif mode == 'OBS':
+            relay_port = data.get('obs_target', '7000')
+            current_ffmpeg_cmd += ["-f", "mpegts", f"srt://0.0.0.0:{relay_port}?mode=listener&latency={latency_us}"]
+        elif mode == 'MULTI':
+            targets = data.get('multi_targets', '').split('|')
+            for t in targets:
+                if t:
+                    current_ffmpeg_cmd += ["-f", "flv", t]
+        else:
+            stop_processes()
+            return jsonify({"status": "error", "message": "Invalid mode"}), 400
 
     intended_state = "running"
     
@@ -246,6 +280,15 @@ def start_stream():
         intended_state = "stopped"
         stop_processes()
         return jsonify({"status": "error", "message": "ffmpeg not found in PATH."}), 500
+
+    if current_gstreamer_cmd:
+        gstreamer_log = open('/tmp/gstreamer_stats.log', 'a')
+        try:
+            gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
+        except FileNotFoundError:
+            intended_state = "stopped"
+            stop_processes()
+            return jsonify({"status": "error", "message": "gst-launch-1.0 not found in PATH."}), 500
         
     return jsonify({"status": "success", "message": "Processes started"})
 
@@ -278,11 +321,20 @@ def get_status():
                 lines = content.splitlines(True)[-50:] # Capture last 50 lines for debugging
                 if lines: ffmpeg_log = "".join(lines)
         except: pass
+
+    gstreamer_log = "Waiting for data..."
+    if os.path.exists('/tmp/gstreamer_stats.log'):
+        try:
+            with open('/tmp/gstreamer_stats.log', 'r') as f:
+                lines = f.readlines()[-25:]
+                if lines: gstreamer_log = "".join(lines)
+        except: pass
         
     return jsonify({
         "running": is_running,
         "srtla_log": srtla_log,
-        "ffmpeg_log": ffmpeg_log
+        "ffmpeg_log": ffmpeg_log,
+        "gstreamer_log": gstreamer_log
     })
 
 def watchdog():
@@ -313,6 +365,15 @@ def watchdog():
                     ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
                 except Exception as e:
                     print("Error restarting ffmpeg:", e)
+                    
+            # Check GStreamer
+            if current_gstreamer_cmd and (gstreamer_process is None or gstreamer_process.poll() is not None):
+                time.sleep(1) # Backoff
+                gstreamer_log = open('/tmp/gstreamer_stats.log', 'a')
+                try:
+                    gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
+                except Exception as e:
+                    print("Error restarting gstreamer:", e)
         time.sleep(2)
 
 threading.Thread(target=watchdog, daemon=True).start()

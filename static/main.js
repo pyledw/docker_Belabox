@@ -26,6 +26,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const setAudioBitrate = document.getElementById('setAudioBitrate');
     const setResolution = document.getElementById('setResolution');
     const setSrtLatency = document.getElementById('setSrtLatency');
+    const setDisconnectProtection = document.getElementById('setDisconnectProtection');
+    const fallbackImageGroup = document.getElementById('fallbackImageGroup');
+    const fallbackImage = document.getElementById('fallbackImage');
+    const uploadFallbackBtn = document.getElementById('uploadFallbackBtn');
+    const uploadStatus = document.getElementById('uploadStatus');
+    const gstreamerLog = document.getElementById('gstreamerLog');
+    const gstreamerCard = document.getElementById('gstreamerCard');
 
 
 
@@ -56,7 +63,47 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    setDisconnectProtection.addEventListener('change', (e) => {
+        if (e.target.checked) {
+            fallbackImageGroup.classList.remove('hidden');
+        } else {
+            fallbackImageGroup.classList.add('hidden');
+        }
+    });
 
+    uploadFallbackBtn.addEventListener('click', () => {
+        const file = fallbackImage.files[0];
+        if (!file) {
+            uploadStatus.textContent = 'Please select a file first.';
+            uploadStatus.style.color = 'var(--danger)';
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('file', file);
+
+        uploadFallbackBtn.disabled = true;
+        uploadStatus.textContent = 'Uploading...';
+        uploadStatus.style.color = 'var(--text-muted)';
+
+        fetch('/api/upload_fallback', {
+            method: 'POST',
+            body: formData
+        }).then(res => res.json()).then(data => {
+            uploadFallbackBtn.disabled = false;
+            if (data.status === 'success') {
+                uploadStatus.textContent = 'Uploaded successfully!';
+                uploadStatus.style.color = 'var(--success)';
+            } else {
+                uploadStatus.textContent = 'Upload failed: ' + data.message;
+                uploadStatus.style.color = 'var(--danger)';
+            }
+        }).catch(err => {
+            uploadFallbackBtn.disabled = false;
+            uploadStatus.textContent = 'Upload error.';
+            uploadStatus.style.color = 'var(--danger)';
+        });
+    });
 
     startBtn.addEventListener('click', startStream);
     stopBtn.addEventListener('click', stopStream);
@@ -172,6 +219,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.last_config.LAST_AUDIO_BITRATE) setAudioBitrate.value = data.last_config.LAST_AUDIO_BITRATE;
                 if (data.last_config.LAST_RESOLUTION) setResolution.value = data.last_config.LAST_RESOLUTION;
                 if (data.last_config.LAST_SRT_LATENCY) setSrtLatency.value = data.last_config.LAST_SRT_LATENCY;
+                if (data.last_config.LAST_DISCONNECT_PROTECTION === "true") {
+                    setDisconnectProtection.checked = true;
+                    setDisconnectProtection.dispatchEvent(new Event('change'));
+                }
 
             });
     }
@@ -189,7 +240,8 @@ document.addEventListener('DOMContentLoaded', () => {
             video_bitrate: setVideoBitrate.value,
             audio_bitrate: setAudioBitrate.value,
             resolution: setResolution.value,
-            srt_latency: setSrtLatency.value
+            srt_latency: setSrtLatency.value,
+            disconnect_protection: setDisconnectProtection.checked
         };
 
         if (mode === 'FFMPEG') {
@@ -250,6 +302,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Update logs only if scrolled to bottom
                     updateLog(srtlaLog, data.srtla_log);
                     updateLog(ffmpegLog, data.ffmpeg_log);
+                    if (data.gstreamer_log && data.gstreamer_log !== "Waiting for data...") {
+                        gstreamerCard.classList.remove('hidden');
+                        updateLog(gstreamerLog, data.gstreamer_log);
+                    }
                     updateVisualStats(data.ffmpeg_log);
                 }).catch(() => {
                     // Backend might be restarting or down

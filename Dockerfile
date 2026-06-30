@@ -1,4 +1,4 @@
-FROM ubuntu:22.04
+FROM joshfryup/rtmp-fallback:latest
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -39,4 +39,5 @@ EXPOSE 5000/udp
 EXPOSE 7000/udp
 
 # Run the flask app
+ENTRYPOINT []
 CMD ["python3", "app.py"]

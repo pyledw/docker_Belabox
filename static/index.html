@@ -101,6 +101,19 @@
                     <!-- Advanced Settings Tab -->
                     <div class="tab-content" id="advancedSettings">
                         <div class="form-group">
+                            <label for="setDisconnectProtection" style="display:flex; align-items:center; gap:0.5rem;">
+                                <input type="checkbox" id="setDisconnectProtection"> <strong>Enable Disconnect Protection</strong>
+                            </label>
+                            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">If your stream drops, keep the YouTube broadcast alive with a fallback image. (Requires FFMPEG Mode)</p>
+                        </div>
+                        <div class="form-group hidden" id="fallbackImageGroup" style="padding-left: 1.5rem; border-left: 2px solid var(--border); margin-bottom: 1.5rem;">
+                            <label for="fallbackImage">Fallback Image (JPEG)</label>
+                            <input type="file" id="fallbackImage" accept="image/jpeg, image/jpg" style="margin-bottom:0.5rem; display:block;">
+                            <button id="uploadFallbackBtn" class="btn btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.85rem;">Upload Image</button>
+                            <span id="uploadStatus" style="font-size: 0.85rem; margin-left: 0.5rem; color: var(--success);"></span>
+                        </div>
+
+                        <div class="form-group">
                             <label for="setVideoCodec">Video Codec</label>
                             <select id="setVideoCodec">
                                 <option value="copy">Passthrough (Original Quality)</option>
@@ -168,6 +181,11 @@
                 <div class="card log-card hidden" id="rawFfmpegCard">
                     <h2>FFMPEG Push Status</h2>
                     <div class="log-container" id="ffmpegLog">Waiting for data...</div>
+                </div>
+
+                <div class="card log-card hidden" id="gstreamerCard">
+                    <h2>GStreamer Fallback Logs</h2>
+                    <div class="log-container" id="gstreamerLog">Waiting for data...</div>
                 </div>
             </section>
         </main>
