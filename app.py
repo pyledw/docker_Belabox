@@ -52,6 +52,9 @@ ensure_files()
 
 def stop_processes():
     global ffmpeg_process, ffmpeg_receiver_process, srtla_process, nginx_process, gstreamer_process
+    global intended_state
+    
+    intended_state = "stopped"
     
     processes = [ffmpeg_process, ffmpeg_receiver_process, srtla_process, nginx_process, gstreamer_process]
     

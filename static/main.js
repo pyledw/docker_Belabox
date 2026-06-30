@@ -112,8 +112,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Tab Management
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            const container = e.target.closest('.card');
+            container.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            container.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
 
             e.target.classList.add('active');
             document.getElementById(e.target.dataset.target).classList.add('active');
