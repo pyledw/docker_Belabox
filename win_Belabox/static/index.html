@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Belabox Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <header>
+            <div class="logo">
+                <span class="pulse-ring"></span>
+                <h1>Belabox Web Portal</h1>
+            </div>
+            <div class="global-status" id="globalStatus">
+                <div class="status-indicator inactive"></div>
+                <span>Stopped</span>
+            </div>
+        </header>
+
+        <main class="grid-layout">
+            <!-- Left Column: Controls -->
+            <section class="control-panel">
+                <div class="card premium-card">
+                    <h2>Stream Controls</h2>
+
+                    <div class="form-group">
+                        <label for="modeSelect">Streaming Mode</label>
+                        <select id="modeSelect">
+                            <option value="FFMPEG">Direct to YouTube (FFMPEG)</option>
+                            <option value="OBS">OBS Relay</option>
+                            <option value="MULTI">Multi-Stream</option>
+                        </select>
+                    </div>
+
+                    <!-- FFMPEG Mode Targets -->
+                    <div id="ffmpegTargets" class="mode-targets">
+                        <div class="form-group">
+                            <label for="streamKeySelect">Select YouTube Stream Key</label>
+                            <select id="streamKeySelect"></select>
+                        </div>
+                    </div>
+
+                    <!-- OBS Mode Targets -->
+                    <div id="obsTargets" class="mode-targets hidden">
+                        <div class="form-group">
+                            <label for="obsPort">OBS Relay Port</label>
+                            <input type="text" id="obsPort" value="7000" placeholder="e.g. 7000">
+                            <small>In OBS: Add Media Source -> srt://[server_ip]:[port]</small>
+                        </div>
+                    </div>
+
+                    <!-- MULTI Mode Targets -->
+                    <div id="multiTargets" class="mode-targets hidden">
+                        <div class="form-group">
+                            <label>Select Multi-Stream Destinations</label>
+                            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem;">Select one
+                                or more streams below. To add new destinations, use the <strong>Manage
+                                    Destinations</strong> panel on the right.</p>
+                            <div id="multiCheckboxes" class="checkbox-group"></div>
+                        </div>
+                    </div>
+
+                    <div class="action-buttons">
+                        <button id="startBtn" class="btn btn-primary">Start Stream</button>
+                        <button id="stopBtn" class="btn btn-danger" disabled>Stop Stream</button>
+                    </div>
+                </div>
+
+                <!-- Management Card -->
+                <div class="card">
+                    <h2>Manage Destinations</h2>
+                    <div class="tabs">
+                        <button class="tab-btn active" data-target="manageKeys">YouTube Keys</button>
+                        <button class="tab-btn" data-target="manageSources">RTMP Sources</button>
+                        <button class="tab-btn" data-target="advancedSettings">Advanced Settings</button>
+                    </div>
+
+                    <div class="tab-content active" id="manageKeys">
+                        <div class="input-group">
+                            <input type="text" id="newKeyName" placeholder="Name (e.g. MainChannel)">
+                            <input type="password" id="newKeyValue" placeholder="Stream Key">
+                            <button id="addKeyBtn" class="btn btn-secondary">Add</button>
+                        </div>
+                        <ul class="item-list" id="keyList"></ul>
+                    </div>
+
+                    <div class="tab-content" id="manageSources">
+                        <div class="input-group">
+                            <input type="text" id="newSourceName" placeholder="Name (e.g. Twitch)">
+                            <input type="text" id="newSourceValue" placeholder="Full RTMP URL + Key">
+                            <button id="addSourceBtn" class="btn btn-secondary">Add</button>
+                        </div>
+                        <ul class="item-list" id="sourceList"></ul>
+                    </div>
+
+                    <!-- Advanced Settings Tab -->
+                    <div class="tab-content" id="advancedSettings">
+                        <div class="form-group">
+                            <label for="setDisconnectProtection" style="display:flex; align-items:center; gap:0.5rem;">
+                                <input type="checkbox" id="setDisconnectProtection"> <strong>Enable Disconnect Protection</strong>
+                            </label>
+                            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">If your stream drops, keep the YouTube broadcast alive with a fallback image. (Requires FFMPEG Mode)</p>
+                        </div>
+                        <div class="form-group hidden" id="fallbackImageGroup" style="padding-left: 1.5rem; border-left: 2px solid var(--border); margin-bottom: 1.5rem;">
+                            <label for="fallbackImage">Fallback Image (JPEG)</label>
+                            <input type="file" id="fallbackImage" accept="image/jpeg, image/jpg" style="margin-bottom:0.5rem; display:block;">
+                            <button id="uploadFallbackBtn" class="btn btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.85rem;">Upload Image</button>
+                            <span id="uploadStatus" style="font-size: 0.85rem; margin-left: 0.5rem; color: var(--success);"></span>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="setVideoCodec">Video Codec</label>
+                            <select id="setVideoCodec">
+                                <option value="copy">Passthrough (Original Quality)</option>
+                                <option value="libx264">Transcode (H.264)</option>
+                            </select>
+                        </div>
+                        <div id="transcodeSettings" class="hidden">
+                            <div class="form-group">
+                                <label for="setVideoBitrate">Target Video Bitrate (e.g. 6000k)</label>
+                                <input type="text" id="setVideoBitrate" placeholder="Leave blank to use default">
+                            </div>
+                            <div class="form-group">
+                                <label for="setAudioBitrate">Target Audio Bitrate (e.g. 160k)</label>
+                                <input type="text" id="setAudioBitrate" placeholder="Leave blank to use default">
+                            </div>
+                            <div class="form-group">
+                                <label for="setResolution">Output Resolution</label>
+                                <select id="setResolution">
+                                    <option value="">Original</option>
+                                    <option value="1920:-2">1080p</option>
+                                    <option value="1280:-2">720p</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="setSrtLatency">SRT Latency (ms)</label>
+                            <input type="number" id="setSrtLatency" value="2000" placeholder="e.g. 2000">
+                            <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem;">Higher latency
+                                improves stability over bad cellular connections.</p>
+                        </div>
+
+                    </div>
+                </div>
+            </section>
+
+            <!-- Right Column: Status Logs -->
+            <section class="status-panel">
+                <div class="card premium-card" id="visualStatsCard">
+                    <h2>Live Stream Metrics</h2>
+                    <div class="metrics-grid">
+                        <div class="metric-box">
+                            <span class="metric-label">FPS</span>
+                            <span class="metric-value" id="statFps">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Bitrate</span>
+                            <span class="metric-value" id="statBitrate">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Speed</span>
+                            <span class="metric-value" id="statSpeed">--</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-label">Time</span>
+                            <span class="metric-value" id="statTime">--</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card premium-card" style="margin-top: 1.5rem;">
+                    <h2>System Logs</h2>
+                    <div class="tabs log-tabs" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
+                        <button class="tab-btn active" data-target="log-watchdog">Watchdog</button>
+                        <button class="tab-btn" data-target="log-receiver">Receiver</button>
+                        <button class="tab-btn" data-target="log-encoder">Encoder</button>
+                        <button class="tab-btn" data-target="log-srtla">SRTLA</button>
+                        <button class="tab-btn" data-target="log-gstreamer">Failover</button>
+                    </div>
+                    
+                    <div class="tab-content active" id="log-watchdog">
+                        <div class="log-container" id="logOut-watchdog" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-receiver">
+                        <div class="log-container" id="logOut-ffmpeg_receiver" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-encoder">
+                        <div class="log-container" id="logOut-ffmpeg" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-srtla">
+                        <div class="log-container" id="logOut-srtla" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-gstreamer">
+                        <div class="log-container" id="logOut-gstreamer" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="main.js"></script>
+</body>
+
+</html>
