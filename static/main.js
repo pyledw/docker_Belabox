@@ -16,9 +16,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusIndicator = globalStatus.querySelector('.status-indicator');
     const statusText = globalStatus.querySelector('span');
 
-    const srtlaLog = document.getElementById('srtlaLog');
-    const ffmpegLog = document.getElementById('ffmpegLog');
-
     // Advanced Settings Elements
     const setVideoCodec = document.getElementById('setVideoCodec');
     const transcodeSettings = document.getElementById('transcodeSettings');
@@ -31,8 +28,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const fallbackImage = document.getElementById('fallbackImage');
     const uploadFallbackBtn = document.getElementById('uploadFallbackBtn');
     const uploadStatus = document.getElementById('uploadStatus');
-    const gstreamerLog = document.getElementById('gstreamerLog');
-    const gstreamerCard = document.getElementById('gstreamerCard');
+
+    const logWatchdog = document.getElementById('logOut-watchdog');
+    const logReceiver = document.getElementById('logOut-ffmpeg_receiver');
+    const logEncoder = document.getElementById('logOut-ffmpeg');
+    const logSrtla = document.getElementById('logOut-srtla');
+    const logGstreamer = document.getElementById('logOut-gstreamer');
 
 
 
@@ -298,18 +299,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 .then(res => res.json())
                 .then(data => {
                     updateUIState(data.running);
-
-                    // Update logs only if scrolled to bottom
-                    updateLog(srtlaLog, data.srtla_log);
-                    updateLog(ffmpegLog, data.ffmpeg_log);
-                    if (data.gstreamer_log && data.gstreamer_log !== "Waiting for data...") {
-                        gstreamerCard.classList.remove('hidden');
-                        updateLog(gstreamerLog, data.gstreamer_log);
-                    }
-                    updateVisualStats(data.ffmpeg_log);
-                }).catch(() => {
-                    // Backend might be restarting or down
-                });
+                }).catch(() => {});
+                
+            fetch('/api/logs')
+                .then(res => res.json())
+                .then(data => {
+                    updateLog(logWatchdog, data.watchdog || "No data");
+                    updateLog(logReceiver, data.ffmpeg_receiver || "No data");
+                    updateLog(logEncoder, data.ffmpeg || "No data");
+                    updateLog(logSrtla, data.srtla || "No data");
+                    updateLog(logGstreamer, data.gstreamer || "No data");
+                    
+                    updateVisualStats(data.ffmpeg);
+                }).catch(() => {});
         }, 2000);
     }
 

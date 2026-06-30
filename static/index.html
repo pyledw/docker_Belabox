@@ -173,19 +173,31 @@
                     </div>
                 </div>
 
-                <div class="card log-card">
-                    <h2>SRTLA Connection Logs</h2>
-                    <div class="log-container" id="srtlaLog">Waiting for data...</div>
-                </div>
-
-                <div class="card log-card hidden" id="rawFfmpegCard">
-                    <h2>FFMPEG Push Status</h2>
-                    <div class="log-container" id="ffmpegLog">Waiting for data...</div>
-                </div>
-
-                <div class="card log-card hidden" id="gstreamerCard">
-                    <h2>GStreamer Fallback Logs</h2>
-                    <div class="log-container" id="gstreamerLog">Waiting for data...</div>
+                <div class="card premium-card" style="margin-top: 1.5rem;">
+                    <h2>System Logs</h2>
+                    <div class="tabs log-tabs" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
+                        <button class="tab-btn active" data-target="log-watchdog">Watchdog</button>
+                        <button class="tab-btn" data-target="log-receiver">Receiver</button>
+                        <button class="tab-btn" data-target="log-encoder">Encoder</button>
+                        <button class="tab-btn" data-target="log-srtla">SRTLA</button>
+                        <button class="tab-btn" data-target="log-gstreamer">Failover</button>
+                    </div>
+                    
+                    <div class="tab-content active" id="log-watchdog">
+                        <div class="log-container" id="logOut-watchdog" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-receiver">
+                        <div class="log-container" id="logOut-ffmpeg_receiver" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-encoder">
+                        <div class="log-container" id="logOut-ffmpeg" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-srtla">
+                        <div class="log-container" id="logOut-srtla" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
+                    <div class="tab-content" id="log-gstreamer">
+                        <div class="log-container" id="logOut-gstreamer" style="height: 300px; white-space: pre-wrap;">Waiting for data...</div>
+                    </div>
                 </div>
             </section>
         </main>

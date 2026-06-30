@@ -17,17 +17,26 @@ CONFIG_FILE = ".belabox_last_config"
 UPLOAD_FOLDER = '.'
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
-# Process management
-srtla_process = None
+# Globals
 ffmpeg_process = None
+ffmpeg_receiver_process = None
+srtla_process = None
 nginx_process = None
 gstreamer_process = None
 
-current_srtla_cmd = None
 current_ffmpeg_cmd = None
+current_ffmpeg_receiver_cmd = None
+current_srtla_cmd = None
 current_gstreamer_cmd = None
-
+current_mode = None
 intended_state = "stopped"
+
+def log_watchdog(msg):
+    t = time.strftime('%X')
+    out = f"[{t}] Watchdog: {msg}"
+    print(out)
+    with open('/tmp/watchdog.log', 'a') as f:
+        f.write(out + "\n")
 
 # Network Constants
 SRTLA_PORT = 5000
@@ -42,11 +51,9 @@ def ensure_files():
 ensure_files()
 
 def stop_processes():
-    global srtla_process, ffmpeg_process, nginx_process, gstreamer_process
-    global intended_state
-    intended_state = "stopped"
+    global ffmpeg_process, ffmpeg_receiver_process, srtla_process, nginx_process, gstreamer_process
     
-    processes = [ffmpeg_process, srtla_process, nginx_process, gstreamer_process]
+    processes = [ffmpeg_process, ffmpeg_receiver_process, srtla_process, nginx_process, gstreamer_process]
     
     for p in processes:
         if p:
@@ -59,6 +66,7 @@ def stop_processes():
                 except: pass
                 
     ffmpeg_process = None
+    ffmpeg_receiver_process = None
     srtla_process = None
     nginx_process = None
     gstreamer_process = None
@@ -127,6 +135,28 @@ def add_key():
         f.write(f"{data['name']}:{data['value']}\n")
     return jsonify({"status": "success"})
 
+@app.route('/api/logs', methods=['GET'])
+def get_logs():
+    logs_data = {}
+    
+    log_files = {
+        "watchdog": "/tmp/watchdog.log",
+        "ffmpeg": "/tmp/ffmpeg_stats.log",
+        "ffmpeg_receiver": "/tmp/ffmpeg_receiver_stats.log",
+        "gstreamer": "/tmp/gstreamer_stats.log",
+        "srtla": "/tmp/srtla_stats.log"
+    }
+    
+    for key, path in log_files.items():
+        if os.path.exists(path):
+            with open(path, 'r') as f:
+                lines = f.readlines()
+                logs_data[key] = "".join(lines[-100:])
+        else:
+            logs_data[key] = "Log file not found."
+            
+    return jsonify(logs_data)
+
 @app.route('/api/keys/<name>', methods=['DELETE'])
 def delete_key(name):
     lines = []
@@ -160,27 +190,22 @@ def delete_source(name):
 
 @app.route('/api/start', methods=['POST'])
 def start_stream():
-    global srtla_process, ffmpeg_process, nginx_process, gstreamer_process
-    global current_srtla_cmd, current_ffmpeg_cmd, current_gstreamer_cmd
-    global intended_state
+    global current_ffmpeg_cmd, current_ffmpeg_receiver_cmd, current_srtla_cmd, current_gstreamer_cmd, current_mode, intended_state
     
     data = request.json
     mode = data.get('mode')
+    current_mode = mode
+    latency_us = int(data.get('latency', 2000)) * 1000
+    disconnect_protection = data.get('disconnect_protection', False)
     
+    # Read encoding settings
     video_codec = data.get('video_codec', 'copy')
     video_bitrate = data.get('video_bitrate', '')
-    audio_bitrate = data.get('audio_bitrate', '')
     resolution = data.get('resolution', '')
-    srt_latency = data.get('srt_latency', '2000')
-    disconnect_protection = data.get('disconnect_protection', False)
+    audio_bitrate = data.get('audio_bitrate', '')
 
-    try:
-        latency_us = int(srt_latency) * 1000
-    except:
-        latency_us = 2000000
-    
     stop_processes()
-    
+
     # Save last config
     with open(CONFIG_FILE, 'w') as f:
         f.write(f'LAST_MODE="{mode}"\n')
@@ -188,7 +213,7 @@ def start_stream():
         f.write(f'LAST_VIDEO_BITRATE="{video_bitrate}"\n')
         f.write(f'LAST_AUDIO_BITRATE="{audio_bitrate}"\n')
         f.write(f'LAST_RESOLUTION="{resolution}"\n')
-        f.write(f'LAST_SRT_LATENCY="{srt_latency}"\n')
+        f.write(f'LAST_SRT_LATENCY="{data.get("latency", "2000")}"\n')
         f.write(f'LAST_DISCONNECT_PROTECTION="{"true" if disconnect_protection else "false"}"\n')
 
         if mode == 'FFMPEG':
@@ -202,10 +227,14 @@ def start_stream():
     # Clear logs
     with open('/tmp/srtla_stats.log', 'w') as f: f.write('')
     with open('/tmp/ffmpeg_stats.log', 'w') as f: f.write('')
+    with open('/tmp/ffmpeg_receiver_stats.log', 'w') as f: f.write('')
     with open('/tmp/gstreamer_stats.log', 'w') as f: f.write('')
+    with open('/tmp/watchdog.log', 'w') as f: f.write('')
+    
+    log_watchdog("User requested stream start.")
 
     # SRTLA command
-    current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
+    current_srtla_cmd = ["srtla_rec", str(LOCAL_SRT_PORT), "0.0.0.0", "5000"]
 
     # Build standard encode settings (used if protection is OFF)
     encode_settings = []
@@ -229,9 +258,7 @@ def start_stream():
     else:
         encode_settings += ["-c", "copy"]
 
-    ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
-                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
-    current_ffmpeg_cmd = ffmpeg_base + encode_settings
+    current_ffmpeg_receiver_cmd = None
     current_gstreamer_cmd = None
     
     # Finalize Target formatting
@@ -244,6 +271,15 @@ def start_stream():
         OUTPUT_URL = f"{YOUTUBE_URL}/{stream_key}"
         INPUT_URL = "rtmp://127.0.0.1:1935/live/input"
         
+        # TWO-STAGE PIPELINE
+        # Receiver: Listen on SRT, dump directly to UDP pipe. This never gets a Broken Pipe from nginx, so it never loses SRT session!
+        current_ffmpeg_receiver_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
+                                       "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}",
+                                       "-c", "copy", "-f", "mpegts", "udp://127.0.0.1:9999"]
+        
+        # Encoder: Read from UDP pipe, process, push to NGINX. Will die on idle, watchdog restarts it seamlessly.
+        current_ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
+                              "-fflags", "+genpts", "-i", "udp://127.0.0.1:9999?fifo_size=500000&overrun_nonfatal=1"] + encode_settings
         current_ffmpeg_cmd += ["-f", "flv", INPUT_URL]
         
         VIDEO_CAPS = "video/x-raw,width=1920,height=1080,framerate=30/1,format=I420"
@@ -253,6 +289,9 @@ def start_stream():
         gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/fallback.jpg restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
         current_gstreamer_cmd = shlex.split(gst_cmd_str)
     else:
+        # SINGLE-STAGE PIPELINE
+        current_ffmpeg_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
+                              "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"] + encode_settings
         if mode == 'FFMPEG':
             stream_key = data.get('stream_key')
             current_ffmpeg_cmd += ["-f", "flv", f"{YOUTUBE_URL}/{stream_key}"]
@@ -270,7 +309,19 @@ def start_stream():
 
     intended_state = "running"
     
-    print(f"[{time.strftime('%X')}] Starting FFMPEG...")
+    global ffmpeg_process, ffmpeg_receiver_process, srtla_process, gstreamer_process
+    
+    if current_ffmpeg_receiver_cmd:
+        log_watchdog("Starting FFMPEG Receiver...")
+        ffmpeg_receiver_log = open('/tmp/ffmpeg_receiver_stats.log', 'w')
+        try:
+            ffmpeg_receiver_process = subprocess.Popen(current_ffmpeg_receiver_cmd, stdout=ffmpeg_receiver_log, stderr=ffmpeg_receiver_log)
+        except Exception as e:
+            intended_state = "stopped"
+            stop_processes()
+            return jsonify({"status": "error", "message": f"Error starting ffmpeg_receiver: {e}"}), 500
+
+    log_watchdog("Starting FFMPEG Encoder...")
     ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'w')
     try:
         ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
@@ -279,9 +330,9 @@ def start_stream():
         stop_processes()
         return jsonify({"status": "error", "message": "ffmpeg not found in PATH."}), 500
 
-    time.sleep(1) # wait for ffmpeg to bind listener
+    time.sleep(1) # wait for listeners to bind
     
-    print(f"[{time.strftime('%X')}] Starting SRTLA...")
+    log_watchdog("Starting SRTLA Proxy...")
     srtla_log = open('/tmp/srtla_stats.log', 'w')
     try:
         srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
@@ -291,7 +342,7 @@ def start_stream():
         return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
 
     if current_gstreamer_cmd:
-        print(f"[{time.strftime('%X')}] Starting GStreamer Fallback Pipeline...")
+        log_watchdog("Starting GStreamer Fallback Pipeline...")
         gstreamer_log = open('/tmp/gstreamer_stats.log', 'w')
         try:
             gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
@@ -315,41 +366,14 @@ def get_status():
     if srtla_process and srtla_process.poll() is None:
         is_running = True
         
-    srtla_log = "Waiting for data..."
-    if os.path.exists('/tmp/srtla_stats.log'):
-        try:
-            with open('/tmp/srtla_stats.log', 'r') as f:
-                lines = f.readlines()[-25:]
-                if lines: srtla_log = "".join(lines)
-        except: pass
-        
-    ffmpeg_log = "Waiting for data..."
-    if os.path.exists('/tmp/ffmpeg_stats.log'):
-        try:
-            with open('/tmp/ffmpeg_stats.log', 'r') as f:
-                content = f.read().replace('\r', '\n')
-                lines = content.splitlines(True)[-50:] # Capture last 50 lines for debugging
-                if lines: ffmpeg_log = "".join(lines)
-        except: pass
-
-    gstreamer_log = "Waiting for data..."
-    if os.path.exists('/tmp/gstreamer_stats.log'):
-        try:
-            with open('/tmp/gstreamer_stats.log', 'r') as f:
-                lines = f.readlines()[-25:]
-                if lines: gstreamer_log = "".join(lines)
-        except: pass
-        
     return jsonify({
         "running": is_running,
-        "srtla_log": srtla_log,
-        "ffmpeg_log": ffmpeg_log,
-        "gstreamer_log": gstreamer_log
     })
 
 def watchdog():
-    global srtla_process, ffmpeg_process, nginx_process
+    global ffmpeg_process, ffmpeg_receiver_process, srtla_process, nginx_process, gstreamer_process
     while True:
+        time.sleep(2)
         if intended_state == "running":
             # Check NGINX
             if nginx_process is None or nginx_process.poll() is not None:
@@ -359,70 +383,71 @@ def watchdog():
                 except Exception as e:
                     pass
 
-            # Check FFMPEG or SRTLA
-            ffmpeg_dead = False
-            if current_ffmpeg_cmd:
-                if ffmpeg_process is None or ffmpeg_process.poll() is not None:
-                    print(f"[{time.strftime('%X')}] Watchdog: FFMPEG process exited.")
-                    ffmpeg_dead = True
-                else:
-                    # Detect hung ffmpeg that hasn't written stats in 5s but was previously streaming
-                    try:
-                        mtime = os.path.getmtime('/tmp/ffmpeg_stats.log')
-                        if time.time() - mtime > 5:
-                            with open('/tmp/ffmpeg_stats.log', 'r') as f:
-                                f.seek(0, 2)
-                                size = f.tell()
-                                f.seek(max(0, size - 1000))
-                                tail = f.read()
-                                if 'frame=' in tail or 'size=' in tail:
-                                    print(f"[{time.strftime('%X')}] Watchdog: FFMPEG hung detected (no stats for 5s)! Killing...")
-                                    ffmpeg_dead = True
-                    except:
-                        pass
+            # Check FFMPEG Receiver (SRT)
+            receiver_dead = False
+            if current_ffmpeg_receiver_cmd:
+                if ffmpeg_receiver_process is None or ffmpeg_receiver_process.poll() is not None:
+                    log_watchdog("FFMPEG Receiver process exited.")
+                    receiver_dead = True
+                # Intentionally NOT using hung detection on receiver so it can wait indefinitely for Bond Bunny
 
-            srtla_dead = current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None)
-            if srtla_dead:
-                print(f"[{time.strftime('%X')}] Watchdog: SRTLA process exited.")
+            # Check SRTLA Proxy
+            srtla_dead = False
+            if current_srtla_cmd:
+                if srtla_process is None or srtla_process.poll() is not None:
+                    log_watchdog("SRTLA Proxy process exited.")
+                    srtla_dead = True
             
-            if ffmpeg_dead or srtla_dead:
-                print(f"[{time.strftime('%X')}] Watchdog: Restarting FFMPEG and SRTLA to ensure clean state...")
-                # If one is dead, we restart both to ensure clean state
+            # Restart Receiver & Proxy together if one fails
+            if receiver_dead or srtla_dead:
+                log_watchdog("Restarting SRTLA and FFMPEG Receiver to recover SRT session...")
                 if srtla_process and srtla_process.poll() is None:
                     try: srtla_process.kill()
                     except: pass
-                if ffmpeg_process and ffmpeg_process.poll() is None:
-                    try: ffmpeg_process.kill()
+                if ffmpeg_receiver_process and ffmpeg_receiver_process.poll() is None:
+                    try: ffmpeg_receiver_process.kill()
                     except: pass
                 
                 subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
-                subprocess.run(["pkill", "-9", "-f", "ffmpeg"], stderr=subprocess.DEVNULL)
+                # Kill receiver specifically if possible, otherwise rely on kill() above
                 
                 time.sleep(1) # Backoff
                 
-                if current_ffmpeg_cmd:
-                    print(f"[{time.strftime('%X')}] Watchdog: Starting FFMPEG...")
-                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'w')
-                    try: ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-                    except Exception as e: print(f"[{time.strftime('%X')}] Error restarting ffmpeg:", e)
+                if current_ffmpeg_receiver_cmd:
+                    log_watchdog("Starting FFMPEG Receiver...")
+                    ffmpeg_receiver_log = open('/tmp/ffmpeg_receiver_stats.log', 'w')
+                    try: ffmpeg_receiver_process = subprocess.Popen(current_ffmpeg_receiver_cmd, stdout=ffmpeg_receiver_log, stderr=ffmpeg_receiver_log)
+                    except Exception as e: log_watchdog(f"Error restarting receiver: {e}")
 
-                time.sleep(1) # wait for ffmpeg to bind
+                time.sleep(1) # wait for bind
                 
                 if current_srtla_cmd:
-                    print(f"[{time.strftime('%X')}] Watchdog: Starting SRTLA...")
+                    log_watchdog("Starting SRTLA...")
                     srtla_log = open('/tmp/srtla_stats.log', 'w')
                     try: srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
-                    except Exception as e: print(f"[{time.strftime('%X')}] Error restarting srtla:", e)
-                    
+                    except Exception as e: log_watchdog(f"Error restarting srtla: {e}")
+
+            # Check FFMPEG Encoder (Nginx publisher)
+            if current_ffmpeg_cmd:
+                encoder_dead = False
+                if ffmpeg_process is None or ffmpeg_process.poll() is not None:
+                    log_watchdog("FFMPEG Encoder process exited. (Likely idle drop)")
+                    encoder_dead = True
+                
+                if encoder_dead:
+                    log_watchdog("Restarting FFMPEG Encoder...")
+                    time.sleep(1) # Backoff
+                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'w')
+                    try: ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+                    except Exception as e: log_watchdog(f"Error restarting encoder: {e}")
+
             # Check GStreamer
             if current_gstreamer_cmd and (gstreamer_process is None or gstreamer_process.poll() is not None):
-                print(f"[{time.strftime('%X')}] Watchdog: GStreamer exited. Restarting...")
+                log_watchdog("GStreamer exited. Restarting...")
                 time.sleep(1) # Backoff
                 gstreamer_log = open('/tmp/gstreamer_stats.log', 'w')
-                try:
-                    gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
-                except Exception as e:
-                    print("Error restarting gstreamer:", e)
+                try: gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
+                except Exception as e: log_watchdog(f"Error restarting gstreamer: {e}")
         time.sleep(2)
 
 threading.Thread(target=watchdog, daemon=True).start()
