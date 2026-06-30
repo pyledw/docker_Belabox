@@ -123,13 +123,22 @@ def upload_fallback():
     file = request.files['file']
     if file.filename == '':
         return jsonify({"status": "error", "message": "No selected file"}), 400
-    if file:
-        ext = os.path.splitext(file.filename)[1].lower()
-        if ext not in ['.jpg', '.jpeg']:
-            return jsonify({"status": "error", "message": "Only JPEG images are supported for stability"}), 400
         
+    ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
+    if ext in ['jpg', 'jpeg']:
+        if os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.mp4')): 
+            try: os.remove(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.mp4'))
+            except: pass
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg'))
-        return jsonify({"status": "success"})
+    elif ext == 'mp4':
+        if os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg')): 
+            try: os.remove(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg'))
+            except: pass
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.mp4'))
+    else:
+        return jsonify({"status": "error", "message": "Only JPG and MP4 are supported."}), 400
+        
+    return jsonify({"status": "success", "message": "Uploaded successfully"})
 
 @app.route('/api/keys', methods=['POST'])
 def add_key():
@@ -152,9 +161,12 @@ def get_logs():
     
     for key, path in log_files.items():
         if os.path.exists(path):
-            with open(path, 'r') as f:
-                lines = f.readlines()
-                logs_data[key] = "".join(lines[-100:])
+            try:
+                with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                    lines = f.readlines()
+                    logs_data[key] = "".join(lines[-100:])
+            except Exception as e:
+                logs_data[key] = f"Error reading log: {e}"
         else:
             logs_data[key] = "Log file not found."
             
@@ -289,7 +301,12 @@ def start_stream():
         AUDIO_CAPS = "audio/x-raw,rate=48000,channels=1,format=F32LE"
         BUFFER_NS = "3000000000"
         
-        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/fallback.jpg restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
+        # Check if user uploaded an MP4 fallback
+        fallback_file = "fallback.jpg"
+        if os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.mp4')):
+            fallback_file = "fallback.mp4"
+            
+        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/{fallback_file} restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
         current_gstreamer_cmd = shlex.split(gst_cmd_str)
     else:
         # SINGLE-STAGE PIPELINE
