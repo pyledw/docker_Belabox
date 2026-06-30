@@ -234,7 +234,7 @@ def start_stream():
     log_watchdog("User requested stream start.")
 
     # SRTLA command
-    current_srtla_cmd = ["srtla_rec", str(LOCAL_SRT_PORT), "0.0.0.0", "5000"]
+    current_srtla_cmd = ["srtla_rec", str(SRTLA_PORT), "127.0.0.1", str(LOCAL_SRT_PORT)]
 
     # Build standard encode settings (used if protection is OFF)
     encode_settings = []
@@ -360,14 +360,10 @@ def stop_stream_api():
 
 @app.route('/api/status', methods=['GET'])
 def get_status():
-    global srtla_process, ffmpeg_process
+    global intended_state
     
-    is_running = False
-    if srtla_process and srtla_process.poll() is None:
-        is_running = True
-        
     return jsonify({
-        "running": is_running,
+        "running": intended_state == "running",
     })
 
 def watchdog():
