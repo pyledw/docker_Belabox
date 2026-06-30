@@ -112,16 +112,10 @@ def upload_fallback():
         return jsonify({"status": "error", "message": "No selected file"}), 400
     if file:
         ext = os.path.splitext(file.filename)[1].lower()
-        if ext not in ['.jpg', '.jpeg', '.mp4', '.webm', '.mov']:
-            return jsonify({"status": "error", "message": "Unsupported file type"}), 400
+        if ext not in ['.jpg', '.jpeg']:
+            return jsonify({"status": "error", "message": "Only JPEG images are supported for stability"}), 400
         
-        # Remove old fallback files
-        for f in os.listdir(app.config['UPLOAD_FOLDER']):
-            if f.startswith('fallback.'):
-                try: os.remove(os.path.join(app.config['UPLOAD_FOLDER'], f))
-                except: pass
-                
-        file.save(os.path.join(app.config['UPLOAD_FOLDER'], f'fallback{ext}'))
+        file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg'))
         return jsonify({"status": "success"})
 
 @app.route('/api/keys', methods=['POST'])
@@ -254,16 +248,7 @@ def start_stream():
         AUDIO_CAPS = "audio/x-raw,rate=48000,channels=1,format=F32LE"
         BUFFER_NS = "3000000000"
         
-        # Find fallback media
-        fallback_filename = "fallback.jpg"
-        for f in os.listdir(app.config['UPLOAD_FOLDER']):
-            if f.startswith('fallback.'):
-                fallback_filename = f
-                break
-        
-        fallback_uri = f"file:///app/{fallback_filename}"
-        
-        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri={fallback_uri} restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
+        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/fallback.jpg restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
         current_gstreamer_cmd = shlex.split(gst_cmd_str)
     else:
         if mode == 'FFMPEG':
@@ -370,7 +355,25 @@ def watchdog():
                     pass
 
             # Check FFMPEG or SRTLA
-            ffmpeg_dead = current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None)
+            ffmpeg_dead = False
+            if current_ffmpeg_cmd:
+                if ffmpeg_process is None or ffmpeg_process.poll() is not None:
+                    ffmpeg_dead = True
+                else:
+                    # Detect hung ffmpeg that hasn't written stats in 5s but was previously streaming
+                    try:
+                        mtime = os.path.getmtime('/tmp/ffmpeg_stats.log')
+                        if time.time() - mtime > 5:
+                            with open('/tmp/ffmpeg_stats.log', 'r') as f:
+                                f.seek(0, 2)
+                                size = f.tell()
+                                f.seek(max(0, size - 1000))
+                                tail = f.read()
+                                if 'frame=' in tail or 'size=' in tail:
+                                    ffmpeg_dead = True
+                    except:
+                        pass
+
             srtla_dead = current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None)
             
             if ffmpeg_dead or srtla_dead:
