@@ -234,7 +234,7 @@ def start_stream():
         encode_settings += ["-c", "copy"]
 
     ffmpeg_base = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats", 
-                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}&timeout=2000000"]
+                   "-i", f"srt://127.0.0.1:{LOCAL_SRT_PORT}?mode=listener&latency={latency_us}"]
     current_ffmpeg_cmd = ffmpeg_base + encode_settings
     current_gstreamer_cmd = None
     
@@ -370,22 +370,34 @@ def watchdog():
                 except Exception as e:
                     pass
 
-            # Check SRTLA
-            if current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None):
-                srtla_log = open('/tmp/srtla_stats.log', 'a')
-                try:
-                    srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
-                except Exception as e:
-                    print("Error restarting srtla:", e)
+            # Check FFMPEG or SRTLA
+            ffmpeg_dead = current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None)
+            srtla_dead = current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None)
             
-            # Check FFMPEG
-            if current_ffmpeg_cmd and (ffmpeg_process is None or ffmpeg_process.poll() is not None):
+            if ffmpeg_dead or srtla_dead:
+                # If one is dead, we restart both to ensure clean state
+                if srtla_process and srtla_process.poll() is None:
+                    try: srtla_process.kill()
+                    except: pass
+                if ffmpeg_process and ffmpeg_process.poll() is None:
+                    try: ffmpeg_process.kill()
+                    except: pass
+                
+                subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
+                subprocess.run(["pkill", "-9", "-f", "ffmpeg"], stderr=subprocess.DEVNULL)
+                
                 time.sleep(1) # Backoff
-                ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
-                try:
-                    ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-                except Exception as e:
-                    print("Error restarting ffmpeg:", e)
+                
+                if current_srtla_cmd:
+                    srtla_log = open('/tmp/srtla_stats.log', 'a')
+                    try: srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
+                    except Exception as e: print("Error restarting srtla:", e)
+                
+                if current_ffmpeg_cmd:
+                    time.sleep(1) # wait for srtla to bind
+                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+                    try: ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
+                    except Exception as e: print("Error restarting ffmpeg:", e)
                     
             # Check GStreamer
             if current_gstreamer_cmd and (gstreamer_process is None or gstreamer_process.poll() is not None):
