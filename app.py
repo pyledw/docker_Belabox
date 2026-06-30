@@ -112,7 +112,9 @@ def upload_fallback():
         return jsonify({"status": "error", "message": "No selected file"}), 400
     if file:
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.jpg'))
-        return jsonify({"status": "success"})@app.route('/api/keys', methods=['POST'])
+        return jsonify({"status": "success"})
+
+@app.route('/api/keys', methods=['POST'])
 def add_key():
     data = request.json
     with open(KEY_STORE, 'a') as f:
