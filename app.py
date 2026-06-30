@@ -50,6 +50,7 @@ def stop_processes():
     
     for p in processes:
         if p:
+            print(f"[{time.strftime('%X')}] Stopping process {p.pid}")
             try:
                 p.send_signal(signal.SIGINT)
                 p.wait(timeout=3)
@@ -62,6 +63,7 @@ def stop_processes():
     nginx_process = None
     gstreamer_process = None
         
+    print(f"[{time.strftime('%X')}] Running extra cleanup (pkill)...")
     # Extra cleanup
     subprocess.run(["pkill", "-9", "-f", "srtla_rec"], stderr=subprocess.DEVNULL)
     subprocess.run(["pkill", "-9", "-f", "ffmpeg"], stderr=subprocess.DEVNULL)
@@ -268,7 +270,8 @@ def start_stream():
 
     intended_state = "running"
     
-    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+    print(f"[{time.strftime('%X')}] Starting FFMPEG...")
+    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'w')
     try:
         ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
     except FileNotFoundError:
@@ -278,7 +281,8 @@ def start_stream():
 
     time.sleep(1) # wait for ffmpeg to bind listener
     
-    srtla_log = open('/tmp/srtla_stats.log', 'a')
+    print(f"[{time.strftime('%X')}] Starting SRTLA...")
+    srtla_log = open('/tmp/srtla_stats.log', 'w')
     try:
         srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
     except FileNotFoundError:
@@ -287,7 +291,8 @@ def start_stream():
         return jsonify({"status": "error", "message": "srtla_rec binary not found in PATH."}), 500
 
     if current_gstreamer_cmd:
-        gstreamer_log = open('/tmp/gstreamer_stats.log', 'a')
+        print(f"[{time.strftime('%X')}] Starting GStreamer Fallback Pipeline...")
+        gstreamer_log = open('/tmp/gstreamer_stats.log', 'w')
         try:
             gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
         except FileNotFoundError:
@@ -358,6 +363,7 @@ def watchdog():
             ffmpeg_dead = False
             if current_ffmpeg_cmd:
                 if ffmpeg_process is None or ffmpeg_process.poll() is not None:
+                    print(f"[{time.strftime('%X')}] Watchdog: FFMPEG process exited.")
                     ffmpeg_dead = True
                 else:
                     # Detect hung ffmpeg that hasn't written stats in 5s but was previously streaming
@@ -370,13 +376,17 @@ def watchdog():
                                 f.seek(max(0, size - 1000))
                                 tail = f.read()
                                 if 'frame=' in tail or 'size=' in tail:
+                                    print(f"[{time.strftime('%X')}] Watchdog: FFMPEG hung detected (no stats for 5s)! Killing...")
                                     ffmpeg_dead = True
                     except:
                         pass
 
             srtla_dead = current_srtla_cmd and (srtla_process is None or srtla_process.poll() is not None)
+            if srtla_dead:
+                print(f"[{time.strftime('%X')}] Watchdog: SRTLA process exited.")
             
             if ffmpeg_dead or srtla_dead:
+                print(f"[{time.strftime('%X')}] Watchdog: Restarting FFMPEG and SRTLA to ensure clean state...")
                 # If one is dead, we restart both to ensure clean state
                 if srtla_process and srtla_process.poll() is None:
                     try: srtla_process.kill()
@@ -391,21 +401,24 @@ def watchdog():
                 time.sleep(1) # Backoff
                 
                 if current_ffmpeg_cmd:
-                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'a')
+                    print(f"[{time.strftime('%X')}] Watchdog: Starting FFMPEG...")
+                    ffmpeg_log = open('/tmp/ffmpeg_stats.log', 'w')
                     try: ffmpeg_process = subprocess.Popen(current_ffmpeg_cmd, stdout=ffmpeg_log, stderr=ffmpeg_log)
-                    except Exception as e: print("Error restarting ffmpeg:", e)
+                    except Exception as e: print(f"[{time.strftime('%X')}] Error restarting ffmpeg:", e)
 
                 time.sleep(1) # wait for ffmpeg to bind
                 
                 if current_srtla_cmd:
-                    srtla_log = open('/tmp/srtla_stats.log', 'a')
+                    print(f"[{time.strftime('%X')}] Watchdog: Starting SRTLA...")
+                    srtla_log = open('/tmp/srtla_stats.log', 'w')
                     try: srtla_process = subprocess.Popen(current_srtla_cmd, stdout=srtla_log, stderr=srtla_log)
-                    except Exception as e: print("Error restarting srtla:", e)
+                    except Exception as e: print(f"[{time.strftime('%X')}] Error restarting srtla:", e)
                     
             # Check GStreamer
             if current_gstreamer_cmd and (gstreamer_process is None or gstreamer_process.poll() is not None):
+                print(f"[{time.strftime('%X')}] Watchdog: GStreamer exited. Restarting...")
                 time.sleep(1) # Backoff
-                gstreamer_log = open('/tmp/gstreamer_stats.log', 'a')
+                gstreamer_log = open('/tmp/gstreamer_stats.log', 'w')
                 try:
                     gstreamer_process = subprocess.Popen(current_gstreamer_cmd, stdout=gstreamer_log, stderr=gstreamer_log)
                 except Exception as e:
