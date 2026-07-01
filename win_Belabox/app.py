@@ -318,9 +318,13 @@ def start_stream():
         BUFFER_NS = "3000000000"
         
         # Check if user uploaded an MP4 fallback
-        fallback_file = "fallback.jpg"
+        fallback_name = "fallback.jpg"
         if os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], 'fallback.mp4')):
-            fallback_file = "fallback.mp4"
+            fallback_name = "fallback.mp4"
+            
+        import pathlib
+        fallback_path = os.path.abspath(os.path.join(app.config['UPLOAD_FOLDER'], fallback_name))
+        fallback_uri = pathlib.Path(fallback_path).as_uri()
             
         import shutil
         gst_exe = None
@@ -361,7 +365,7 @@ def start_stream():
         if not gst_exe or not os.path.exists(gst_exe):
             stop_processes()
             return jsonify({"status": "error", "message": "gst-launch-1.0 not found. Please create 'gstreamer_path.txt' in the folder and paste the full path to gst-launch-1.0.exe"}), 500
-        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/{fallback_file} restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
+        gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri={fallback_uri} restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
         current_gstreamer_cmd = shlex.split(gst_cmd_str)
         current_gstreamer_cmd[0] = gst_exe
     else:
