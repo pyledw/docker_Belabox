@@ -1,4 +1,11 @@
 $ErrorActionPreference = "Stop"
+
+trap {
+    Write-Host "`nAn error occurred:`n$_" -ForegroundColor Red
+    Read-Host "Press Enter to exit..."
+    exit
+}
+
 Write-Host "Installing Belabox Windows Port..." -ForegroundColor Cyan
 
 # 1. Check/Install Python
@@ -15,8 +22,12 @@ if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 
 # 3. Check/Install GStreamer
 if (!(Get-Command gst-launch-1.0 -ErrorAction SilentlyContinue)) {
-    Write-Host "GStreamer not found. Installing via winget..."
-    winget install GStreamer.GStreamer --silent --accept-package-agreements --accept-source-agreements
+    Write-Host "GStreamer not found. Downloading and installing..."
+    $gstreamerMsi = Join-Path $env:TEMP "gstreamer.msi"
+    Write-Host "Downloading..."
+    (New-Object System.Net.WebClient).DownloadFile("https://gstreamer.freedesktop.org/data/pkg/windows/1.24.13/msvc/gstreamer-1.0-msvc-x86_64-1.24.13.msi", $gstreamerMsi)
+    Write-Host "Installing silently..."
+    Start-Process msiexec.exe -Wait -ArgumentList "/i `"$gstreamerMsi`" /qn /norestart ADDLOCAL=ALL"
 }
 
 # 4. Download SRTLA Rec
@@ -41,7 +52,7 @@ if (!(Test-Path $mediamtxExe)) {
 
 # 6. Python Requirements
 Write-Host "Installing Python requirements..."
-pip install -r (Join-Path $PSScriptRoot "requirements.txt")
+python -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")
 
 # 7. Prompt for Port
 $port = Read-Host "Enter port for Web Interface (Default 8080)"

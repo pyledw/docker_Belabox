@@ -8,6 +8,11 @@ import select
 import shlex
 from flask import Flask, request, jsonify, send_from_directory
 
+# Ensure GStreamer is in PATH if installed in the default location
+gst_bin_path = r"C:\gstreamer\1.0\msvc_x86_64\bin"
+if os.path.exists(gst_bin_path) and gst_bin_path not in os.environ.get('PATH', ''):
+    os.environ['PATH'] = f"{gst_bin_path};{os.environ.get('PATH', '')}"
+
 app = Flask(__name__, static_folder='static', static_url_path='')
 
 # Configuration files
