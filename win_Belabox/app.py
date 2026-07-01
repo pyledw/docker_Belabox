@@ -11,7 +11,17 @@ from flask import Flask, request, jsonify, send_from_directory
 # Ensure GStreamer is in PATH if installed in the default location
 gst_bin_paths = [
     r"C:\gstreamer\1.0\msvc_x86_64\bin",
-    r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin"
+    r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin",
+    r"C:\gstreamer\1.0\mingw_x86_64\bin",
+    r"C:\Program Files\gstreamer\1.0\mingw_x86_64\bin",
+    r"C:\gstreamer\1.0\x86_64\bin",
+    r"C:\Program Files\gstreamer\1.0\x86_64\bin",
+    r"C:\gstreamer\1.0\msvc_x86\bin",
+    r"C:\Program Files (x86)\gstreamer\1.0\msvc_x86\bin",
+    r"C:\gstreamer\1.0\mingw_x86\bin",
+    r"C:\Program Files (x86)\gstreamer\1.0\mingw_x86\bin",
+    r"C:\gstreamer\1.0\x86\bin",
+    r"C:\Program Files (x86)\gstreamer\1.0\x86\bin"
 ]
 for gst_bin_path in gst_bin_paths:
     if os.path.exists(gst_bin_path) and gst_bin_path not in os.environ.get('PATH', ''):
@@ -331,7 +341,17 @@ def start_stream():
         if not gst_exe:
             default_paths = [
                 r"C:\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe",
-                r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe"
+                r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe",
+                r"C:\gstreamer\1.0\mingw_x86_64\bin\gst-launch-1.0.exe",
+                r"C:\Program Files\gstreamer\1.0\mingw_x86_64\bin\gst-launch-1.0.exe",
+                r"C:\gstreamer\1.0\x86_64\bin\gst-launch-1.0.exe",
+                r"C:\Program Files\gstreamer\1.0\x86_64\bin\gst-launch-1.0.exe",
+                r"C:\gstreamer\1.0\msvc_x86\bin\gst-launch-1.0.exe",
+                r"C:\Program Files (x86)\gstreamer\1.0\msvc_x86\bin\gst-launch-1.0.exe",
+                r"C:\gstreamer\1.0\mingw_x86\bin\gst-launch-1.0.exe",
+                r"C:\Program Files (x86)\gstreamer\1.0\mingw_x86\bin\gst-launch-1.0.exe",
+                r"C:\gstreamer\1.0\x86\bin\gst-launch-1.0.exe",
+                r"C:\Program Files (x86)\gstreamer\1.0\x86\bin\gst-launch-1.0.exe"
             ]
             for dpath in default_paths:
                 if os.path.exists(dpath):

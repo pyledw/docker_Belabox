@@ -26,8 +26,34 @@ if (!(Get-Command gst-launch-1.0 -ErrorAction SilentlyContinue)) {
     $gstreamerMsi = Join-Path $env:TEMP "gstreamer.msi"
     Write-Host "Downloading..."
     (New-Object System.Net.WebClient).DownloadFile("https://gstreamer.freedesktop.org/data/pkg/windows/1.24.13/msvc/gstreamer-1.0-msvc-x86_64-1.24.13.msi", $gstreamerMsi)
-    Write-Host "Installing silently..."
-    Start-Process msiexec.exe -Wait -ArgumentList "/i `"$gstreamerMsi`" /qn /norestart ADDLOCAL=ALL"
+    Write-Host "Installing silently (You may see a UAC prompt)..."
+    Start-Process msiexec.exe -Wait -Verb RunAs -ArgumentList "/i `"$gstreamerMsi`" /qn /norestart ADDLOCAL=ALL"
+    
+    $gstPossiblePaths = @(
+        "C:\gstreamer\1.0\msvc_x86_64\bin",
+        "C:\Program Files\gstreamer\1.0\msvc_x86_64\bin",
+        "C:\gstreamer\1.0\mingw_x86_64\bin",
+        "C:\Program Files\gstreamer\1.0\mingw_x86_64\bin",
+        "C:\gstreamer\1.0\x86_64\bin",
+        "C:\Program Files\gstreamer\1.0\x86_64\bin",
+        "C:\gstreamer\1.0\msvc_x86\bin",
+        "C:\Program Files (x86)\gstreamer\1.0\msvc_x86\bin",
+        "C:\gstreamer\1.0\mingw_x86\bin",
+        "C:\Program Files (x86)\gstreamer\1.0\mingw_x86\bin",
+        "C:\gstreamer\1.0\x86\bin",
+        "C:\Program Files (x86)\gstreamer\1.0\x86\bin"
+    )
+    $foundGst = $false
+    foreach ($p in $gstPossiblePaths) {
+        if (Test-Path (Join-Path $p "gst-launch-1.0.exe")) {
+            Write-Host "Success: GStreamer installed to $p" -ForegroundColor Green
+            $foundGst = $true
+            break
+        }
+    }
+    if (!$foundGst) {
+        Write-Host "Warning: Could not automatically locate GStreamer after install." -ForegroundColor Yellow
+    }
 }
 
 # 4. Download SRTLA Rec
