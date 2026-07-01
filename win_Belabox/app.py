@@ -9,9 +9,13 @@ import shlex
 from flask import Flask, request, jsonify, send_from_directory
 
 # Ensure GStreamer is in PATH if installed in the default location
-gst_bin_path = r"C:\gstreamer\1.0\msvc_x86_64\bin"
-if os.path.exists(gst_bin_path) and gst_bin_path not in os.environ.get('PATH', ''):
-    os.environ['PATH'] = f"{gst_bin_path};{os.environ.get('PATH', '')}"
+gst_bin_paths = [
+    r"C:\gstreamer\1.0\msvc_x86_64\bin",
+    r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin"
+]
+for gst_bin_path in gst_bin_paths:
+    if os.path.exists(gst_bin_path) and gst_bin_path not in os.environ.get('PATH', ''):
+        os.environ['PATH'] = f"{gst_bin_path};{os.environ.get('PATH', '')}"
 
 app = Flask(__name__, static_folder='static', static_url_path='')
 
@@ -309,15 +313,34 @@ def start_stream():
             fallback_file = "fallback.mp4"
             
         import shutil
-        gst_exe = shutil.which("gst-launch-1.0.exe")
+        gst_exe = None
+        custom_path_file = "gstreamer_path.txt"
+        
+        # 1. Check custom override file
+        if os.path.exists(custom_path_file):
+            with open(custom_path_file, 'r') as f:
+                custom_path = f.read().strip()
+                if custom_path and os.path.exists(custom_path):
+                    gst_exe = custom_path
+                    
+        # 2. Check PATH
         if not gst_exe:
-            # Fallback to checking default install path manually
-            default_path = r"C:\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe"
-            if os.path.exists(default_path):
-                gst_exe = default_path
-            else:
-                gst_exe = "gst-launch-1.0.exe" # let it fail gracefully
+            gst_exe = shutil.which("gst-launch-1.0.exe")
+            
+        # 3. Check default paths
+        if not gst_exe:
+            default_paths = [
+                r"C:\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe",
+                r"C:\Program Files\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe"
+            ]
+            for dpath in default_paths:
+                if os.path.exists(dpath):
+                    gst_exe = dpath
+                    break
                 
+        if not gst_exe or not os.path.exists(gst_exe):
+            stop_processes()
+            return jsonify({"status": "error", "message": "gst-launch-1.0 not found. Please create 'gstreamer_path.txt' in the folder and paste the full path to gst-launch-1.0.exe"}), 500
         gst_cmd_str = f'gst-launch-1.0 -e fallbacksrc name=fs uri={INPUT_URL} fallback-uri=file:///app/{fallback_file} restart-on-eos=true flvmux name=mux streamable=true ! rtmpsink location="{OUTPUT_URL}" compositor name=vmix latency={BUFFER_NS} ! {VIDEO_CAPS} ! x264enc bitrate=8000 key-int-max=60 tune=zerolatency speed-preset=fast ! h264parse config-interval=1 ! queue ! mux.video audiomixer name=amix start-time-selection=0 latency={BUFFER_NS} ! {AUDIO_CAPS} ! audioconvert ! audioresample quality=10 resample-method=4 ! avenc_aac bitrate=320000 ! aacparse ! queue ! mux.audio fs.video_0 ! videoconvert ! videoscale ! videorate ! {VIDEO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! vmix. fs.audio_0 ! audioconvert ! audioresample ! audiorate skip-to-first=true ! {AUDIO_CAPS} ! queue max-size-buffers=0 max-size-time={BUFFER_NS} leaky=downstream ! amix.'
         current_gstreamer_cmd = shlex.split(gst_cmd_str)
         current_gstreamer_cmd[0] = gst_exe
@@ -340,7 +363,7 @@ def start_stream():
             stop_processes()
             return jsonify({"status": "error", "message": "Invalid mode"}), 400
 
-    intended_state = "running"
+    intended_state = "starting"
     
     global ffmpeg_process, ffmpeg_receiver_process, srtla_process, gstreamer_process
     logs_dir = os.path.join(os.getcwd(), 'logs')
@@ -383,8 +406,9 @@ def start_stream():
         except FileNotFoundError:
             intended_state = "stopped"
             stop_processes()
-            return jsonify({"status": "error", "message": "gst-launch-1.0 not found in PATH."}), 500
+            return jsonify({"status": "error", "message": "gst-launch-1.0 not found. Please create 'gstreamer_path.txt' in the folder and paste the full path to gst-launch-1.0.exe"}), 500
         
+    intended_state = "running"
     return jsonify({"status": "success", "message": "Processes started"})
 
 @app.route('/api/stop', methods=['POST'])
